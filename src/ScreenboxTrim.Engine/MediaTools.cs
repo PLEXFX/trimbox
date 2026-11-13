@@ -1,0 +1,294 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+
+namespace ScreenboxTrim.Engine;
+
+/// <summary>A span of the source to keep, in seconds.</summary>
+public readonly record struct Piece(double Start, double End)
+{
+    public double Length => End - Start;
+}
+
+public sealed record MediaInfo(double Duration, int Width, int Height, string VideoCodec, long SizeBytes,
+    double VideoBitrate = 0, double AudioBitrate = 0, bool HasAudio = false);
+
+/// <summary>Runs ffmpeg and ffprobe: lossless multi-cut, HEVC compression, probing and checking.</summary>
+public sealed class MediaTools
+{
+    public string Ffmpeg { get; }
+    public string Ffprobe { get; }
+
+    public MediaTools(string ffmpeg, string ffprobe)
+    {
+        Ffmpeg = ffmpeg;
+        Ffprobe = ffprobe;
+    }
+
+    /// <summary>Finds ffmpeg next to the app, in a tools folder beside it, or in the project's tools folder.</summary>
+    public static MediaTools Locate(string? extraFolder = null)
+    {
+        var candidates = new List<string>();
+        if (extraFolder != null) candidates.Add(extraFolder);
+        candidates.Add(AppContext.BaseDirectory);
+        candidates.Add(Path.Combine(AppContext.BaseDirectory, "tools"));
+        foreach (var dir in candidates)
+        {
+            var ff = Path.Combine(dir, "ffmpeg.exe");
+            var fp = Path.Combine(dir, "ffprobe.exe");
+            if (File.Exists(ff) && File.Exists(fp)) return new MediaTools(ff, fp);
+        }
+        throw new FileNotFoundException("ffmpeg.exe and ffprobe.exe were not found next to the app.");
+    }
+
+    // ---------- probing ----------
+
+    public async Task<MediaInfo> ProbeAsync(string path, CancellationToken ct = default)
+    {
+        var (_, output, _) = await RunAsync(Ffprobe,
+            new[] { "-v", "error",
+                    "-show_entries", "stream=codec_type,codec_name,width,height,bit_rate:format=duration,size,bit_rate",
+                    "-of", "json", path }, ct);
+        using var doc = System.Text.Json.JsonDocument.Parse(output);
+        var root = doc.RootElement;
+        static double Num(System.Text.Json.JsonElement e, string name)
+        {
+            if (e.TryGetProperty(name, out var v))
+            {
+                if (v.ValueKind == System.Text.Json.JsonValueKind.Number) return v.GetDouble();
+                if (v.ValueKind == System.Text.Json.JsonValueKind.String &&
+                    double.TryParse(v.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d)) return d;
+            }
+            return 0;
+        }
+        string vcodec = ""; int w = 0, h = 0; double vbr = 0, abr = 0; bool hasAudio = false, haveVideo = false;
+        if (root.TryGetProperty("streams", out var streams))
+            foreach (var s in streams.EnumerateArray())
+            {
+                string type = s.TryGetProperty("codec_type", out var t) ? t.GetString() ?? "" : "";
+                if (type == "video" && !haveVideo)
+                {
+                    haveVideo = true;
+                    vcodec = s.TryGetProperty("codec_name", out var c) ? c.GetString() ?? "" : "";
+                    w = (int)Num(s, "width"); h = (int)Num(s, "height"); vbr = Num(s, "bit_rate");
+                }
+                else if (type == "audio" && !hasAudio)
+                {
+                    hasAudio = true; abr = Num(s, "bit_rate");
+                }
+            }
+        double dur = 0, size = 0, fbr = 0;
+        if (root.TryGetProperty("format", out var fmt)) { dur = Num(fmt, "duration"); size = Num(fmt, "size"); fbr = Num(fmt, "bit_rate"); }
+        if (vbr <= 0 && fbr > 0) vbr = Math.Max(0, fbr - (hasAudio ? (abr > 0 ? abr : 128_000) : 0));
+        return new MediaInfo(dur, w, h, vcodec, (long)size, vbr, abr, hasAudio);
+    }
+
+    /// <summary>Times (seconds) of every keyframe in the first video stream. Reads packets only, no decoding.</summary>
+    public async Task<IReadOnlyList<double>> KeyframesAsync(string path, CancellationToken ct = default)
+    {
+        var (_, output, _) = await RunAsync(Ffprobe,
+            new[] { "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags",
+                    "-of", "csv=p=0", path }, ct);
+        var list = new List<double>();
+        foreach (var line in output.Split('\n'))
+        {
+            var parts = line.Trim().Split(',');
+            if (parts.Length >= 2 && parts[1].StartsWith("K") &&
+                double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var t))
+                list.Add(t);
+        }
+        list.Sort();
+        return list;
+    }
+
+    // ---------- lossless cut ----------
+
+    /// <summary>Joins the kept pieces of the source into one file without re-encoding.
+    /// Cuts land on the keyframe at or before each start, so a piece can begin a little early.</summary>
+    public async Task CutAsync(string source, IReadOnlyList<Piece> keep, string output,
+        IProgress<double>? progress = null, CancellationToken ct = default)
+    {
+        if (keep.Count == 0) throw new ArgumentException("Nothing to keep.", nameof(keep));
+        var list = Path.Combine(Path.GetTempPath(), "screenbox-trim-" + Guid.NewGuid().ToString("N") + ".txt");
+        try
+        {
+            var sb = new StringBuilder("ffconcat version 1.0\n");
+            var escaped = source.Replace("\\", "/").Replace("'", "'\\''");
+            foreach (var p in keep)
+            {
+                sb.Append("file '").Append(escaped).Append("'\n");
+                sb.Append("inpoint ").Append(p.Start.ToString("0.######", CultureInfo.InvariantCulture)).Append('\n');
+                sb.Append("outpoint ").Append(p.End.ToString("0.######", CultureInfo.InvariantCulture)).Append('\n');
+            }
+            await File.WriteAllTextAsync(list, sb.ToString(), new UTF8Encoding(false), ct);
+
+            var total = keep.Sum(p => p.Length);
+            await RunFfmpegAsync(new[]
+            {
+                "-y", "-f", "concat", "-safe", "0", "-i", list,
+                "-map", "0:v", "-map", "0:a?", "-map", "0:s?", "-dn",
+                "-c", "copy", "-avoid_negative_ts", "make_zero", output
+            }, total, progress, ct);
+        }
+        finally { TryDelete(list); }
+    }
+
+    // ---------- compression ----------
+
+    /// <summary>Maps the 1 to 100 quality slider (higher is better) to an encoder quality value.</summary>
+    public static int QualityToCq(int quality)
+    {
+        quality = Math.Clamp(quality, 1, 100);
+        return (int)Math.Round(40 - quality / 100.0 * 20); // 100 -> 20, 75 -> 25, 50 -> 30, 25 -> 35, 1 -> 40
+    }
+
+    /// <summary>Whether this PC's NVIDIA encoder really works (not just listed).</summary>
+    public async Task<bool> HasHardwareHevcAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var (code, _, _) = await RunAsync(Ffmpeg,
+                new[] { "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.2", "-c:v", "hevc_nvenc", "-f", "null", "-" }, ct);
+            return code == 0;
+        }
+        catch { return false; }
+    }
+
+    public static string CompressedExtension(string sourcePath)
+    {
+        var ext = Path.GetExtension(sourcePath).ToLowerInvariant();
+        return ext is ".mp4" or ".mkv" or ".mov" or ".m4v" ? ext : ".mp4";
+    }
+
+    /// <summary>Re-encodes the video to HEVC (H.265) and copies the audio.</summary>
+    public async Task CompressAsync(string source, int quality, string output, double duration,
+        bool hardware, IProgress<double>? progress = null, CancellationToken ct = default)
+    {
+        var cq = QualityToCq(quality);
+        var args = new List<string> { "-y", "-i", source, "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?", "-dn" };
+        if (hardware)
+            args.AddRange(new[] { "-c:v", "hevc_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr",
+                                  "-cq", cq.ToString(), "-b:v", "0" });
+        else
+            args.AddRange(new[] { "-c:v", "libx265", "-preset", "medium", "-crf", (cq + 2).ToString() });
+        args.AddRange(new[] { "-tag:v", "hvc1", "-c:a", "copy", "-c:s", Path.GetExtension(output) == ".mkv" ? "copy" : "mov_text" });
+        if (Path.GetExtension(output).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+            Path.GetExtension(output).Equals(".mov", StringComparison.OrdinalIgnoreCase) ||
+            Path.GetExtension(output).Equals(".m4v", StringComparison.OrdinalIgnoreCase))
+            args.AddRange(new[] { "-movflags", "+faststart" });
+        args.Add(output);
+        await RunFfmpegAsync(args, duration, progress, ct);
+    }
+
+    /// <summary>Estimates the compressed file size by encoding a few short samples at the chosen quality.</summary>
+    public async Task<long> EstimateCompressedSizeAsync(string source, MediaInfo info, int quality, bool hardware,
+        double keptSeconds, CancellationToken ct = default)
+    {
+        // Three short samples from different parts of the video, encoded at the same time
+        const double sample = 2.0;
+        var starts = new List<double>();
+        bool whole = info.Duration <= sample * 3;
+        if (whole) starts.Add(0);
+        else foreach (var f in new[] { 0.2, 0.5, 0.8 }) starts.Add(Math.Max(0, info.Duration * f - sample / 2));
+        double len = whole ? info.Duration : sample;
+
+        async Task<long> EncodeSample(double s)
+        {
+            var tmp = Path.Combine(Path.GetTempPath(), "screenbox-trim-est-" + Guid.NewGuid().ToString("N") + ".mkv");
+            try
+            {
+                var args = new List<string> { "-hide_banner", "-v", "error", "-y",
+                    "-ss", s.ToString("0.###", CultureInfo.InvariantCulture), "-t", len.ToString("0.###", CultureInfo.InvariantCulture),
+                    "-i", source, "-map", "0:v:0", "-an", "-sn", "-dn" };
+                var cq = QualityToCq(quality);
+                if (hardware) args.AddRange(new[] { "-c:v", "hevc_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", cq.ToString(), "-b:v", "0" });
+                else args.AddRange(new[] { "-c:v", "libx265", "-preset", "veryfast", "-crf", (cq + 2).ToString() });
+                args.Add(tmp);
+                var (code, _, _) = await RunAsync(Ffmpeg, args, ct);
+                return code == 0 && File.Exists(tmp) ? new FileInfo(tmp).Length : 0;
+            }
+            finally { TryDelete(tmp); }
+        }
+
+        var sizes = await Task.WhenAll(starts.Select(EncodeSample));
+        long bytes = sizes.Where(b => b > 0).Sum();
+        double seconds = sizes.Count(b => b > 0) * len;
+        if (seconds <= 0) throw new InvalidOperationException("Could not estimate the size.");
+        double video = bytes / seconds * keptSeconds;
+        double audio = info.HasAudio ? (info.AudioBitrate > 0 ? info.AudioBitrate : 128_000) / 8.0 * keptSeconds : 0;
+        return (long)(video + audio);
+    }
+
+    // ---------- checking ----------
+
+    /// <summary>Opens the result, compares its length to what was expected, and decodes the first and last seconds.</summary>
+    public async Task<(bool Ok, string Message)> VerifyAsync(string path, double expectedDuration,
+        double toleranceSeconds, CancellationToken ct = default)
+    {
+        if (!File.Exists(path) || new FileInfo(path).Length == 0) return (false, "The new file is empty.");
+        MediaInfo info;
+        try { info = await ProbeAsync(path, ct); }
+        catch (Exception ex) { return (false, "The new file could not be opened: " + ex.Message); }
+        if (info.Duration <= 0) return (false, "The new file has no length.");
+        if (Math.Abs(info.Duration - expectedDuration) > toleranceSeconds)
+            return (false, $"The new file is {info.Duration:0.0} s long but {expectedDuration:0.0} s was expected.");
+
+        var (c1, _, e1) = await RunAsync(Ffmpeg, new[] { "-v", "error", "-t", "3", "-i", path, "-f", "null", "-" }, ct);
+        if (c1 != 0 || e1.Trim().Length > 0) return (false, "The start of the new file does not play cleanly.");
+        var (c2, _, e2) = await RunAsync(Ffmpeg, new[] { "-v", "error", "-sseof", "-3", "-i", path, "-f", "null", "-" }, ct);
+        if (c2 != 0 || e2.Trim().Length > 0) return (false, "The end of the new file does not play cleanly.");
+        return (true, "Checked");
+    }
+
+    // ---------- process plumbing ----------
+
+    private async Task RunFfmpegAsync(IEnumerable<string> args, double totalSeconds, IProgress<double>? progress, CancellationToken ct)
+    {
+        var all = new List<string> { "-hide_banner", "-v", "error", "-nostats", "-progress", "pipe:1" };
+        all.AddRange(args);
+        var psi = NewStart(Ffmpeg, all);
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("ffmpeg did not start.");
+        var err = new StringBuilder();
+        proc.ErrorDataReceived += (_, e) => { if (e.Data != null) err.AppendLine(e.Data); };
+        proc.BeginErrorReadLine();
+        using var reg = ct.Register(() => { try { if (!proc.HasExited) proc.Kill(true); } catch { } });
+
+        string? line;
+        while ((line = await proc.StandardOutput.ReadLineAsync(ct).AsTask().ContinueWith(t => t.IsCompletedSuccessfully ? t.Result : null)) != null)
+        {
+            if (line.StartsWith("out_time_us=", StringComparison.Ordinal) &&
+                long.TryParse(line.AsSpan(12), out var us) && totalSeconds > 0)
+                progress?.Report(Math.Clamp(us / 1_000_000.0 / totalSeconds, 0, 1));
+        }
+        await proc.WaitForExitAsync(CancellationToken.None);
+        ct.ThrowIfCancellationRequested();
+        if (proc.ExitCode != 0) throw new InvalidOperationException("ffmpeg failed: " + err.ToString().Trim());
+        progress?.Report(1);
+    }
+
+    private static async Task<(int Code, string Out, string Err)> RunAsync(string exe, IEnumerable<string> args, CancellationToken ct)
+    {
+        using var proc = Process.Start(NewStart(exe, args)) ?? throw new InvalidOperationException(exe + " did not start.");
+        var outTask = proc.StandardOutput.ReadToEndAsync(ct);
+        var errTask = proc.StandardError.ReadToEndAsync(ct);
+        await proc.WaitForExitAsync(ct);
+        return (proc.ExitCode, await outTask, await errTask);
+    }
+
+    private static ProcessStartInfo NewStart(string exe, IEnumerable<string> args)
+    {
+        var psi = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        return psi;
+    }
+
+    private static void TryDelete(string path) { try { File.Delete(path); } catch { } }
+}

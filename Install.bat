@@ -1,0 +1,20 @@
+@echo off
+rem Builds Screenbox Trim, copies it to %LOCALAPPDATA%\Programs\Screenbox Trim and adds a Start menu shortcut.
+rem Run it from this folder as .\Install.bat (plain "Install.bat" may not be found). Close Screenbox Trim first.
+cd /d "%~dp0"
+call Build.bat
+if errorlevel 1 exit /b 1
+
+set "SRC=%~dp0src\ScreenboxTrim.App\bin\x64\Release\net10.0-windows10.0.19041.0\win-x64"
+set "DEST=%LOCALAPPDATA%\Programs\Screenbox Trim"
+
+taskkill /im ScreenboxTrim.exe /f >nul 2>&1
+robocopy "%SRC%" "%DEST%" /MIR /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 (
+  echo Copy failed.
+  pause
+  exit /b 1
+)
+
+powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([IO.Path]::Combine($env:APPDATA,'Microsoft\Windows\Start Menu\Programs\Screenbox Trim.lnk')); $s.TargetPath=[IO.Path]::Combine($env:LOCALAPPDATA,'Programs\Screenbox Trim\ScreenboxTrim.exe'); $s.WorkingDirectory=[IO.Path]::Combine($env:LOCALAPPDATA,'Programs\Screenbox Trim'); $s.Save()"
+echo Installed to "%DEST%". Find "Screenbox Trim" in the Start menu.

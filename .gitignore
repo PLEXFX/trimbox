@@ -1,0 +1,9 @@
+CLAUDE.md
+AGENTS.md
+bin/
+obj/
+.vs/
+*.user
+publish/
+tools/ffmpeg.exe
+tools/ffprobe.exe
