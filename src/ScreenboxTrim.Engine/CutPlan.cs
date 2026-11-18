@@ -20,6 +20,7 @@ public sealed class CutPlan
     private readonly List<bool> _keeps = new();    // one per piece (cuts.Count + 1)
     private readonly Stack<Snapshot> _undo = new();
     private readonly Stack<Snapshot> _redo = new();
+    private IReadOnlyList<CutPiece>? _pieces;
     private IReadOnlyList<double> _keyframes = Array.Empty<double>();
 
     public double Duration { get; }
@@ -39,6 +40,7 @@ public sealed class CutPlan
     {
         get
         {
+            if (_pieces != null) return _pieces;
             var list = new List<CutPiece>(_keeps.Count);
             double start = 0;
             for (int i = 0; i < _keeps.Count; i++)
@@ -47,7 +49,7 @@ public sealed class CutPlan
                 list.Add(new CutPiece(start, end, _keeps[i]));
                 start = end;
             }
-            return list;
+            return _pieces = list;
         }
     }
 
@@ -197,7 +199,69 @@ public sealed class CutPlan
             _undo.Push(_pending);
             _redo.Clear();
         }
+        bool changed = _pending != null && (!_pending.Cuts.SequenceEqual(_cuts) || !_pending.Keeps.SequenceEqual(_keeps));
         _pending = null;
+        if (changed) Changed?.Invoke();
+    }
+
+    /// <summary>Rolls back an interrupted drag without creating an undo entry.</summary>
+    public void CancelGesture()
+    {
+        if (_pending == null) return;
+        Restore(_pending);
+        _pending = null;
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// The earliest and latest time the edge being dragged may take, measured from the gesture's original state
+    /// (only after <see cref="BeginGesture"/>). The edge can reach the video's start or end only when it is an outer edge;
+    /// it can never reach a neighbouring cut, because that would leave a piece with no length.
+    /// </summary>
+    public (double Lo, double Hi)? EdgeLimits(int index, bool start)
+    {
+        if (_pending == null || index < 0 || index >= _pending.Keeps.Length) return null;
+        var original = _pending;
+        double pieceStart = index == 0 ? 0 : original.Cuts[index - 1];
+        double pieceEnd = index == original.Cuts.Length ? Duration : original.Cuts[index];
+        double lo = start ? (index <= 1 ? 0 : original.Cuts[index - 2]) : pieceStart;
+        double hi = start ? pieceEnd : (index + 1 >= original.Cuts.Length ? Duration : original.Cuts[index + 1]);
+        return (lo, hi);
+    }
+
+    /// <summary>Adjusts a selected piece's edge from the gesture's original state.
+    /// Moving an outer edge inward makes a complementary piece outside it; dragging back restores it.
+    /// Returns the selected piece's new index and the snapped edge time.</summary>
+    public (int Index, double Time)? MovePieceEdgeLive(int index, bool start, double time)
+    {
+        var limits = EdgeLimits(index, start);
+        if (limits == null) return null;
+        var original = _pending!;
+        (double lo, double hi) = limits.Value;
+        double t = SnapToKeyframe(Math.Clamp(time, lo, hi));
+        bool outer = start ? index == 0 : index == original.Cuts.Length;
+        if (t <= lo + Epsilon && !(outer && start)) return null;
+        if (t >= hi - Epsilon && !(outer && !start)) return null;
+        var cuts = original.Cuts.ToList();
+        var keeps = original.Keeps.ToList();
+        int selected = index;
+        if (outer && start)
+        {
+            if (t > Epsilon) { cuts.Insert(0, t); keeps.Insert(0, !keeps[0]); selected++; }
+            else t = 0;
+        }
+        else if (outer)
+        {
+            if (t < Duration - Epsilon) { cuts.Add(t); keeps.Add(!keeps[^1]); }
+            else t = Duration;
+        }
+        else cuts[start ? index - 1 : index] = t;
+        if (!_cuts.SequenceEqual(cuts) || !_keeps.SequenceEqual(keeps))
+        {
+            Restore(new Snapshot(cuts.ToArray(), keeps.ToArray()));
+            Commit();
+        }
+        return (selected, t);
     }
 
     /// <summary>Moves a cut point to the keyframe nearest <paramref name="time"/>, staying between its neighbours.</summary>
@@ -244,6 +308,7 @@ public sealed class CutPlan
 
     private void Restore(Snapshot s)
     {
+        _pieces = null;
         _cuts.Clear(); _cuts.AddRange(s.Cuts);
         _keeps.Clear(); _keeps.AddRange(s.Keeps);
     }
@@ -254,5 +319,5 @@ public sealed class CutPlan
         _redo.Clear();
     }
 
-    private void Commit() => Changed?.Invoke();
+    private void Commit() { _pieces = null; Changed?.Invoke(); }
 }

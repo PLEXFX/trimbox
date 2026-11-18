@@ -8,6 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\..\src\ScreenboxTrim.App\DiagnosticLog.cs" Link="DiagnosticLog.cs" />
     <ProjectReference Include="..\..\src\ScreenboxTrim.Engine\ScreenboxTrim.Engine.csproj" />
   </ItemGroup>
 </Project>

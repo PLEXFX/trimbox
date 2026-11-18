@@ -3,9 +3,18 @@
 A video player for Windows 11 that looks like [Screenbox](https://github.com/huynhsontung/Screenbox) and can cut and compress the video you are watching.
 
 - **Player:** plays almost any video through LibVLC. Full-bleed video, controls that fade when idle, audio and subtitle menus, playback speed, aspect ratio, full screen, drag and drop, keyboard shortcuts.
-- **Cut:** press `E` (or Edit), split the timeline with `S`, mark pieces to keep or remove, and save. Cutting does not re-encode, so there is no quality loss. Cuts land on keyframes.
+- **Cut:** press `E` (or Trim). Select a section on the play bar, drag its start/end handles, split at the playhead with `S`, remove unwanted sections, and Save cut. Use More for Join, Redo, Reset, and compression in smaller windows. Cutting does not re-encode, so there is no quality loss. Cuts land on keyframes.
 - **Compress:** HEVC (H.265) with a quality slider that shows the estimated file size. Uses an NVIDIA graphics card when there is one, otherwise the processor.
 - **Saving replaces the original.** The new file is written next to it and checked first, the old file goes to the Recycle Bin, and a message offers Undo.
+
+## Diagnostics
+
+Logging is always enabled. Use **More → Open logs folder** to find this session's log, or **Open logs folder** on the empty screen.
+
+- Session logs: %LOCALAPPDATA%\Screenbox Trim\Logs\session-*.jsonl. They include startup/opening times, decoder warnings, and editing actions. Records are flushed immediately; larger logs continue in a new part without removing old records.
+- Crash reports: crash-*.txt in the same folder, plus the existing %LOCALAPPDATA%\Screenbox Trim\crash.log. Reports include the exception and stack, build information, current media/editor context, and the last 40 records.
+- These files stay on this PC. A native process termination may bypass managed exception handlers; the already-written session records remain available.
+- SCREENBOXTRIM_HOME redirects these files to a disposable folder for tests. No logging switch is needed.
 
 ## Build
 
@@ -19,7 +28,7 @@ Needs the .NET 10 SDK. Visual Studio is not needed.
 
 - `src\ScreenboxTrim.Engine` cutting, compressing, checking and replacing files (no screens).
 - `src\ScreenboxTrim.App` the window.
-- `tests\EngineCheck` console checks for the engine. Run it on a copy of a video, never on one you want to keep.
+- `tests\EngineCheck` console checks for the engine. Run `dotnet run --project tests\EngineCheck -c Release -- logic` for trim-model checks only. Full checks require a disposable folder containing a generated 60-second H.264 `src.mp4`; they operate on copies inside that folder.
 
 ## Credits
 

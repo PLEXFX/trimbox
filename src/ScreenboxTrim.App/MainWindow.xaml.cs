@@ -26,17 +26,24 @@ public sealed partial class MainWindow : Window
     private MediaPlayer _mp;
     private MediaTools _tools;
     private bool _hardware;
+    private Task _hardwareTask;
+    private bool _closing, _opening;
+    private Stopwatch _openWatch;
+    private int _firstSampleGeneration = -1, _bufferBucket = -1;
+    private int _openGeneration, _activeOpenGeneration;
+    private long _startOnPlayingMs;
+    private bool _autoplayOnPlaying = true;
+    private CancellationTokenSource _openCts;
+    private readonly SemaphoreSlim _playbackGate = new(1, 1);
+    private List<string> _siblings = new();
+    private Task<List<string>> _folderTask;
+    private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
 
     private string _path;          // the file that is open
     private MediaInfo _info;       // what ffprobe says about it
     private bool _ended;
     private bool _showRemaining;
-    private string _pendingOpen;
-    private long _pendingStartMs;
 
-    // smooth playhead: LibVLC reports time in coarse steps, so fill in between
-    private long _lastMpMs;
-    private long _lastMpStamp;
     private DateTime _lastUserSeek = DateTime.MinValue;
 
     private readonly DispatcherQueueTimer _tick;
@@ -48,9 +55,13 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        App.Trace("Window InitializeComponent begin");
         InitializeComponent();
+        App.Trace("Window InitializeComponent complete");
         Title = "Screenbox Trim";
+        // The Windows see-through look behind the menu and pages (they are transparent); the player stays solid black
         SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
+        // Dark everywhere, like the player: solid near-black, no Mica tint
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleDrag);
         var bar = AppWindow.TitleBar;
@@ -60,7 +71,10 @@ public sealed partial class MainWindow : Window
 
         try { _tools = MediaTools.Locate(); } catch (Exception ex) { App.Log("ffmpeg", ex); }
 
+        var coreWatch = Stopwatch.StartNew();
+        App.Trace("LibVLC Core.Initialize begin");
         Core.Initialize();
+        App.Event("startup.core_ready", "elapsedMs=" + coreWatch.ElapsedMilliseconds);
         Video.Initialized += OnVideoInitialized;
 
         _tick = DispatcherQueue.CreateTimer();
@@ -72,33 +86,62 @@ public sealed partial class MainWindow : Window
         _idle.Tick += (_, _) => HideControlsIfIdle();
         _osdTimer = DispatcherQueue.CreateTimer();
         _osdTimer.IsRepeating = false;
-        _osdTimer.Tick += (_, _) => { OsdMessage.Opacity = 0; OsdBadge.Opacity = 0; };
+        _osdTimer.Tick += (_, _) => HideOsd();
         _toastTimer = DispatcherQueue.CreateTimer();
         _toastTimer.IsRepeating = false;
         _toastTimer.Tick += (_, _) => HideToast();
 
-        var fade = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(150) };
-        ControlsOverlay.OpacityTransition = fade;
-        TitleOverlay.OpacityTransition = fade;
-        OsdMessage.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(120) };
-        OsdBadge.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(120) };
+        ApplyMotionSettings();
+        _uiSettings.AnimationsEnabledChanged += OnAnimationSettingChanged;
 
         WireControls();
+        WireSeek();
         WireEditor();
+        WireHome();
+        WireMini();
 
         Closed += OnClosed;
-        Root.SizeChanged += (_, _) => UpdateCompactLabels();
+        Root.SizeChanged += (_, _) => { UpdateCompactLabels(); UpdateTitleInsets(); };
+        ControlsOverlay.SizeChanged += (_, _) => PlaceToast();
 
-        _pendingOpen = Environment.GetEnvironmentVariable("SCREENBOXTRIM_OPEN") ?? App.StartupFile;
+        string startupFile = Environment.GetEnvironmentVariable("SCREENBOXTRIM_OPEN") ?? App.StartupFile;
+        _settingVolume = true;
         VolumeSlider.Value = _settings.Muted ? 0 : _settings.Volume;
+        _settingVolume = false;
         UpdateVolumeIcon();
-        _ = DetectHardwareAsync();
+        UpdateCompactLabels();
+        UpdateChrome();
+        UpdateTitleInsets();
+        // Show the home page at once; a video opened from Explorer shows the player at once instead,
+        // and plays as soon as the video engine is ready.
+        LoadRecent();
+        LoadMusic();
+        UpdateRepeatButtons();
+        if (!string.IsNullOrEmpty(startupFile))
+        {
+            RoutedEventHandler onLoaded = null;
+            onLoaded = (_, _) => { Root.Loaded -= onLoaded; OpenFile(startupFile); };
+            Root.Loaded += onLoaded;
+        }
     }
+
+    private PreviewFrames _previews;
 
     private async Task DetectHardwareAsync()
     {
         if (_tools == null) return;
         _hardware = await _tools.HasHardwareHevcAsync();
+    }
+
+    private void OnAnimationSettingChanged(Windows.UI.ViewManagement.UISettings sender, Windows.UI.ViewManagement.UISettingsAnimationsEnabledChangedEventArgs args)
+        => DispatcherQueue.TryEnqueue(ApplyMotionSettings);
+
+    private void ApplyMotionSettings()
+    {
+        bool enabled = _uiSettings.AnimationsEnabled;
+        foreach (var element in new UIElement[] { ControlsOverlay, TitleOverlay, SaveCard })
+            element.OpacityTransition = enabled ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(150) } : null;
+        SeekBar.AnimationsEnabled = enabled;
     }
 
     // ---------- window place ----------
@@ -107,6 +150,11 @@ public sealed partial class MainWindow : Window
     {
         try
         {
+            if (AppWindow.Presenter is OverlappedPresenter presenter)
+            {
+                presenter.PreferredMinimumWidth = 640;
+                presenter.PreferredMinimumHeight = 400;
+            }
             AppWindow.Resize(new Windows.Graphics.SizeInt32(Math.Max(640, _settings.WindowWidth), Math.Max(400, _settings.WindowHeight)));
             if (_settings.WindowX != int.MinValue)
             {
@@ -118,8 +166,14 @@ public sealed partial class MainWindow : Window
         catch { }
     }
 
-    private void OnClosed(object sender, WindowEventArgs e)
+    private async void OnClosed(object sender, WindowEventArgs e)
     {
+        App.Event("window.close", "Closing window");
+        _closing = true;
+        _uiSettings.AnimationsEnabledChanged -= OnAnimationSettingChanged;
+        _openCts?.Cancel();
+        _keyPreloadCts?.Cancel();
+        _sizeEstimator?.Cancel();
         try
         {
             if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
@@ -130,14 +184,21 @@ public sealed partial class MainWindow : Window
                 _settings.WindowY = AppWindow.Position.Y;
             }
             _settings.Volume = (int)Math.Max(1, VolumeSlider.Value > 0 ? VolumeSlider.Value : _settings.Volume);
+            RememberCurrentPosition();
             _settings.Save();
+            _previews?.Dispose();
         }
         catch { }
         _saveCts?.Cancel();
         _tick.Stop();
-        try { _mp?.Stop(); } catch { }
-        _mp?.Dispose();
-        _lib?.Dispose();
+        _seekTimer?.Stop();
+        HookFrames(false);
+        await _playbackGate.WaitAsync();
+        try
+        {
+            await Task.Run(() => { try { _mp?.Stop(); } catch { } _mp?.Dispose(); _lib?.Dispose(); });
+        }
+        finally { _playbackGate.Release(); App.FinishDiagnostics(); }
     }
 
     // ---------- LibVLC ----------
@@ -145,36 +206,137 @@ public sealed partial class MainWindow : Window
     private async void OnVideoInitialized(object sender, InitializedEventArgs e)
     {
         App.Trace("VideoView initialized, creating LibVLC");
-        // The first launch on a PC builds LibVLC's plugin cache (several seconds), so keep it off the UI thread.
-        var options = e.SwapChainOptions;
-        _lib = await Task.Run(() => new LibVLC(options));
-        App.Trace("LibVLC created");
+        // Without a plugin cache LibVLC opens all of its 300+ plugin files on every launch, which took
+        // 36 s on a cold start. The first launch writes plugins.dat; later launches read only that file.
+        var initWatch = Stopwatch.StartNew();
+        var options = WithPluginCache(e.SwapChainOptions, out bool writingCache);
+        var lib = await Task.Run(() => new LibVLC(options));
+        if (_closing) { lib.Dispose(); return; }
+        _lib = lib;
+        App.Event("startup.libvlc_ready", $"elapsedMs={initWatch.ElapsedMilliseconds}; wroteCache={writingCache}");
+        _lib.Log += (_, message) =>
+        {
+            if (message.Level is LogLevel.Warning or LogLevel.Error) App.Event("vlc." + message.Level, message.Module + ": " + message.Message);
+            // The player says when the picture for a jump has been decoded: the next jump waits for this (MainWindow.Seek.cs)
+            else if (message.Level == LogLevel.Debug && message.Message is "Received first picture" or "end of video preroll") OnFirstPicture();
+            _vlcTrace?.Enqueue($"{Stopwatch.GetTimestamp()}|{message.Level}|{message.Module}|{message.Message}");
+        };
         _mp = new MediaPlayer(_lib);
         Video.MediaPlayer = _mp;
         _mp.Volume = _settings.Muted ? 0 : _settings.Volume;
-        _mp.Playing += (_, _) => DispatcherQueue.TryEnqueue(OnPlaying);
-        _mp.Paused += (_, _) => DispatcherQueue.TryEnqueue(UpdatePlayIcon);
-        _mp.Stopped += (_, _) => DispatcherQueue.TryEnqueue(UpdatePlayIcon);
-        _mp.EndReached += (_, _) => DispatcherQueue.TryEnqueue(OnEndReached);
-        _mp.EncounteredError += (_, _) => DispatcherQueue.TryEnqueue(() => { OpeningRing.IsActive = false; OpeningRing.Visibility = Visibility.Collapsed; ShowToast("This video could not be played."); });
+        _mp.Buffering += (_, e) =>
+        {
+            // The buffer is emptied at the start of every jump
+            if (e.Cache < 1) OnPlayerStartedJump();
+            int bucket = (int)(e.Cache / 25);
+            if (Interlocked.Exchange(ref _bufferBucket, bucket) != bucket) App.Event("player.buffering", $"generation={_activeOpenGeneration}; cache={e.Cache:0}%");
+        };
+        _mp.TimeChanged += (_, e) => OnPlayerTime(e.Time);
+        _mp.Playing += (_, _) => DispatchPlayback(OnPlaying);
+        _mp.Paused += (_, _) => DispatchPlayback(UpdatePlayIcon);
+        _mp.Stopped += (_, _) => DispatchPlayback(UpdatePlayIcon);
+        _mp.EndReached += (_, _) => DispatchPlayback(OnEndReached);
+        _mp.EncounteredError += (_, _) => DispatchPlayback(() => { _opening = false; HideOpening(); ShowToast("This video could not be played."); });
+        _mp.ESAdded += (_, e) => { if (e.Type == TrackType.Text) DispatchPlayback(OnSubtitleTracksChanged); };
+        _mp.ESDeleted += (_, e) => { if (e.Type == TrackType.Text) DispatchPlayback(OnSubtitleTracksChanged); };
         _tick.Start();
-        if (!string.IsNullOrEmpty(_pendingOpen)) OpenFile(_pendingOpen, _pendingStartMs);
+        // A video picked while the engine was starting plays now
+        var waiting = _waitingPlayback;
+        _waitingPlayback = null;
+        if (waiting != null && waiting.Generation == _openGeneration && !waiting.Token.IsCancellationRequested)
+            _ = StartPlaybackAsync(waiting.Path, waiting.StartMs, waiting.Autoplay, waiting.Generation, waiting.Token);
+    }
+
+    private sealed record WaitingPlayback(string Path, long StartMs, bool Autoplay, int Generation, CancellationToken Token);
+    private WaitingPlayback _waitingPlayback;
+
+    /// <summary>Adds --reset-plugins-cache when plugins.dat is missing or older than the VLC core, so LibVLC writes it once.</summary>
+    private static string[] WithPluginCache(string[] options, out bool writingCache)
+    {
+        writingCache = false;
+        try
+        {
+            string root = Path.Combine(AppContext.BaseDirectory, "libvlc", "win-x64");
+            string plugins = Path.Combine(root, "plugins"), cache = Path.Combine(plugins, "plugins.dat"), core = Path.Combine(root, "libvlccore.dll");
+            if (!Directory.Exists(plugins)) return options;
+            writingCache = !File.Exists(cache) || (File.Exists(core) && File.GetLastWriteTimeUtc(cache) < File.GetLastWriteTimeUtc(core));
+            App.Event("startup.plugin_cache", writingCache ? "writing plugins.dat" : "using plugins.dat");
+        }
+        catch (Exception ex) { App.Log("plugin cache", ex); }
+        return writingCache ? (options ?? Array.Empty<string>()).Append("--reset-plugins-cache").ToArray() : options;
+    }
+
+    private void DispatchPlayback(Action action)
+    {
+        int generation = _activeOpenGeneration;
+        DispatcherQueue.TryEnqueue(() => { if (!_closing && generation == _openGeneration) action(); });
     }
 
     private void OnPlaying()
     {
-        OpeningRing.IsActive = false;
-        OpeningRing.Visibility = Visibility.Collapsed;
+        if (_opening)
+        {
+            _opening = false;
+            // Opening paused: pause first, then go to the start spot (see PauseHere for why in that order)
+            if (!_autoplayOnPlaying) { _mp.SetPause(true); _pauseStamp = Stopwatch.GetTimestamp(); _mp.Time = _startOnPlayingMs; }
+            else if (_startOnPlayingMs > 0) _mp.Time = _startOnPlayingMs;
+            // VLC can reset the volume when a new video starts, so set it again
+            _mp.Volume = (int)VolumeSlider.Value;
+            if (Math.Abs(_mp.Rate - _settings.DefaultSpeed) > 0.01f) _mp.SetRate(_settings.DefaultSpeed);
+            ApplySubtitles();
+            RunBackTestOnce();
+            RunScrubTestOnce();
+            RunSnapTestOnce();
+            App.Event("player.playing", $"generation={_openGeneration}; totalOpenMs={_openWatch?.ElapsedMilliseconds}");
+        }
+        HideOpening();
         _ended = false;
+        // Playing moves the video on, so the last spot it was sent to no longer says where it is
+        _seekSentMs = -1;
         UpdatePlayIcon();
         ShowControls();
     }
 
-    private void OnEndReached()
+    private void HideOpening()
     {
+        OpeningRing.IsActive = false;
+        OpeningRing.Visibility = Visibility.Collapsed;
+        Poster.Visibility = Visibility.Collapsed;
+        Poster.Source = null;
+    }
+
+    /// <summary>The thumbnail covers the player from the click until the first frame. Uses the card's picture when there is one.</summary>
+    private async void ShowPoster(string path, Microsoft.UI.Xaml.Media.ImageSource poster, int generation)
+    {
+        Poster.Source = poster;
+        Poster.Visibility = Visibility.Visible;
+        if (poster != null) return;
+        try
+        {
+            var file = await StorageFile.GetFileFromPathAsync(path);
+            using var thumb = await file.GetThumbnailAsync(Windows.Storage.FileProperties.ThumbnailMode.SingleItem, 960, Windows.Storage.FileProperties.ThumbnailOptions.ResizeThumbnail);
+            if (thumb == null || thumb.Type != Windows.Storage.FileProperties.ThumbnailType.Image || generation != _openGeneration || !_opening) return;
+            var bmp = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+            await bmp.SetSourceAsync(thumb);
+            if (generation == _openGeneration && _opening && Poster.Visibility == Visibility.Visible) Poster.Source = bmp;
+        }
+        catch (Exception ex) { App.Event("open.poster_failed", ex.GetType().Name + ": " + ex.Message); }
+    }
+
+    private async void OnEndReached()
+    {
+        if (_path != null) { _settings.RememberPosition(_path, 0); SaveSettingsSoon(); }
         if (_editing) { _ended = true; UpdatePlayIcon(); return; }
-        var next = _path == null ? null : MediaFolder.Neighbour(_path, 1);
-        if (next != null) { OpenFile(next); return; }
+        int generation = _openGeneration;
+        if (_folderTask != null) await _folderTask;
+        if (_closing || generation != _openGeneration) return;
+        if (_settings.PlayMode == "one")
+        {
+            _ = StartPlaybackAsync(_path, 0, true, _openGeneration, _openCts.Token);
+            return;
+        }
+        var next = _settings.PlayMode == "next" ? NeighbourPath(1) : null;
+        if (next != null) { OpenFile(next, showPlayer: !_mini); return; }
         _ended = true;
         UpdatePlayIcon();
         ShowControls();
@@ -182,69 +344,175 @@ public sealed partial class MainWindow : Window
 
     // ---------- opening ----------
 
-    public void OpenFile(string path, long startMs = 0, bool autoplay = true)
+    /// <param name="showPlayer">False keeps the bottom player when it is showing (next video, previous and next buttons on the bar).</param>
+    public async void OpenFile(string path, long startMs = 0, bool autoplay = true, Microsoft.UI.Xaml.Media.ImageSource poster = null, bool showPlayer = true)
     {
-        if (_mp == null) { _pendingOpen = path; _pendingStartMs = startMs; return; }
+        if (_closing || _saving) return;
         if (!File.Exists(path)) { ShowToast("That file is not there."); return; }
-        _pendingOpen = null;
-
+        if (_editing && _plan != null && !_plan.IsUnchanged)
+        {
+            if (_exitingEdit) return;
+            await ExitEditAsync();
+            if (_editing || _closing) return;
+        }
         if (_editing && _plan != null) DiscardEditState();
+        // Remember where the previous video was left (not when a save reopens the same file)
+        if (_path != null && !string.Equals(_path, path, StringComparison.OrdinalIgnoreCase)) RememberCurrentPosition();
+        _settings.AddRecentlyPlayed(path);
+        SaveSettingsSoon();
+        bool resumed = false;
+        if (startMs == 0 && _settings.ResumePlayback && _settings.Positions.TryGetValue(path, out var saved) && saved > 0)
+        {
+            startMs = saved;
+            resumed = true;
+        }
+        SeekBar.Previews = null;
+        _previews?.Dispose();
+        _previews = null;
+        _openCts?.Cancel();
+        _openWatch = Stopwatch.StartNew();
+        _bufferBucket = -1;
+        App.MediaContext(path);
+        App.Context("Opening video");
+        App.Event("open.request", path);
+        var openCts = _openCts = new CancellationTokenSource();
+        int generation = ++_openGeneration;
         _path = path;
         _info = null;
+        // A save replaces the file under the same name, so cut points are always found again for each open
+        _keyPreloadCts?.Cancel();
+        _keyTask = null;
+        // The size estimate belongs to the file that was open (a save replaces the file under the same name)
+        _sizeEstimator?.Cancel();
+        _sizeEstimator = null;
+        _opening = true;
+        _currentSec = startMs / 1000.0;
+        SeekBar.Length = 0;
+        TimeText.Text = "Opening...";
         _ended = false;
-        OpeningRing.Visibility = Visibility.Visible;
+        bool stayMini = _mini && !showPlayer;
+        OpeningRing.Visibility = stayMini ? Visibility.Collapsed : Visibility.Visible;
         OpeningRing.IsActive = true;
+        SetAudioMode(path, poster, generation);
+        if (_isAudio) Poster.Visibility = Visibility.Collapsed; else ShowPoster(path, poster, generation);
+        RefreshCaptionsButton();
 
-        using (var media = new Media(_lib, path, FromType.FromPath))
-            _mp.Play(media);
-        if (startMs > 0) _mp.Time = startMs;
-        if (!autoplay) _mp.SetPause(true);
-        _lastMpMs = startMs;
-        _lastMpStamp = Stopwatch.GetTimestamp();
+        // The player shows at once. If the video engine is still starting, playback begins when it is ready.
+        if (_mp != null) { _waitingPlayback = null; _ = StartPlaybackAsync(path, startMs, autoplay, generation, openCts.Token); }
+        else { _waitingPlayback = new WaitingPlayback(path, startMs, autoplay, generation, openCts.Token); App.Event("player.waiting_for_engine", "generation=" + generation); }
+        ResetSeek(startMs);
 
-        TitleText.Text = Path.GetFileName(path);
-        SubtitleText.Text = Path.GetFileName(Path.GetDirectoryName(path) ?? "");
-        SubtitleText.Visibility = Visibility.Visible;
-        ShowVideoUi(true);
-        UpdateNeighbourButtons();
+        // Opening from a page slides the page away to reveal the player, as in Screenbox
+        if (stayMini) UpdateMiniBar(); else ExpandToPlayer(animate: true);
+        if (resumed) ShowOsd("Resumed at " + MediaFolder.FormatTime(startMs / 1000.0));
+        _siblings = new();
+        _folderTask = Task.Run(() =>
+        {
+            var watch = Stopwatch.StartNew(); App.Event("folder.scan.start", "generation=" + generation);
+            var paths = MediaFolder.Siblings(path);
+            App.Event("folder.scan.complete", $"generation={generation}; elapsedMs={watch.ElapsedMilliseconds}; videos={paths.Count}");
+            return paths;
+        });
+        _ = UpdateNeighbourButtonsAsync(path, generation);
         ShowControls();
-        _ = ProbeAsync(path);
+        _ = ProbeAsync(path, generation, openCts.Token);
         App.Trace("opened " + path);
     }
 
-    private async Task ProbeAsync(string path)
+    private async Task ProbeAsync(string path, int generation, CancellationToken ct)
     {
         if (_tools == null) return;
+        var watch = Stopwatch.StartNew(); App.Event("probe.start", "generation=" + generation);
         try
         {
-            var info = await _tools.ProbeAsync(path);
-            if (!string.Equals(path, _path, StringComparison.OrdinalIgnoreCase)) return;
+            var info = await _tools.ProbeAsync(path, ct);
+            App.Event("probe.complete", $"generation={generation}; elapsedMs={watch.ElapsedMilliseconds}; duration={info.Duration:0.000}; size={info.SizeBytes}; video={info.VideoCodec}; dimensions={info.Width}x{info.Height}");
+            if (_closing || generation != _openGeneration) return;
             _info = info;
             SeekBar.Length = info.Duration;
+            PreloadKeyframes(path);
+            if (info.Width > 0 && info.Duration > 0 && !MediaFolder.IsAudio(path))
+            {
+                _previews = PreviewFrames.Start(_tools.Ffmpeg, path, info.Duration, info.Width, info.Height);
+                SeekBar.Previews = _previews;
+            }
         }
+        catch (OperationCanceledException) { App.Event("probe.cancelled", "generation=" + generation); }
         catch (Exception ex) { App.Log("probe", ex); }
     }
 
     private void ShowVideoUi(bool video)
     {
-        EmptyState.Visibility = video ? Visibility.Collapsed : Visibility.Visible;
+        Shell.Visibility = video ? Visibility.Collapsed : Visibility.Visible;
+        // With the pages see-through, the full-size video must not show behind them
+        VideoHost.Opacity = video ? 1 : 0;
         Surface.Visibility = video ? Visibility.Visible : Visibility.Collapsed;
         ControlsOverlay.Visibility = video ? Visibility.Visible : Visibility.Collapsed;
-        TitleScrim.Visibility = video ? Visibility.Visible : Visibility.Collapsed;
-        // White caption buttons over the video; the system colors over the empty window
-        var bar = AppWindow.TitleBar;
-        bar.ButtonForegroundColor = video ? Colors.White : null;
-        bar.ButtonHoverForegroundColor = video ? Colors.White : null;
-        bar.ButtonHoverBackgroundColor = video ? Windows.UI.Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF) : null;
-        if (!video) { TitleText.Text = "Screenbox Trim"; SubtitleText.Visibility = Visibility.Collapsed; }
+        UpdateChrome();
     }
 
-    private void UpdateNeighbourButtons()
+    private string NeighbourPath(int step)
     {
-        var path = _path;
-        if (path == null) return;
-        PreviousButton.IsEnabled = MediaFolder.Neighbour(path, -1) != null;
-        NextButton.IsEnabled = MediaFolder.Neighbour(path, 1) != null;
+        int i = _siblings.FindIndex(f => string.Equals(f, _path, StringComparison.OrdinalIgnoreCase));
+        int next = i + step;
+        return i >= 0 && next >= 0 && next < _siblings.Count ? _siblings[next] : null;
+    }
+
+    private async Task UpdateNeighbourButtonsAsync(string path, int generation)
+    {
+        PreviousButton.IsEnabled = NextButton.IsEnabled = false;
+        var paths = await _folderTask;
+        if (_closing || generation != _openGeneration) return;
+        _siblings = paths;
+        RefreshNeighbourButtons();
+    }
+
+    /// <summary>Previous and next are off while trimming, so the row never changes shape.</summary>
+    private void RefreshNeighbourButtons()
+    {
+        PreviousButton.IsEnabled = !_editing && NeighbourPath(-1) != null;
+        NextButton.IsEnabled = !_editing && NeighbourPath(1) != null;
+        MiniPreviousButton.IsEnabled = NeighbourPath(-1) != null;
+        MiniNextButton.IsEnabled = NeighbourPath(1) != null;
+    }
+
+    private async Task StartPlaybackAsync(string path, long startMs, bool autoplay, int generation, CancellationToken ct)
+    {
+        bool entered = false;
+        try
+        {
+            App.Event("player.open.queued", "generation=" + generation);
+            await _playbackGate.WaitAsync(ct); entered = true;
+            if (_closing || ct.IsCancellationRequested) return;
+            _activeOpenGeneration = generation;
+            _startOnPlayingMs = startMs; _autoplayOnPlaying = autoplay;
+            _opening = true;
+            var watch = Stopwatch.StartNew();
+            App.Event("player.open.start", "generation=" + generation);
+            bool ok = await Task.Run(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                using var media = new Media(_lib, path, FromType.FromPath);
+                return _mp.Play(media);
+            }, ct);
+            App.Event("player.open.returned", $"generation={generation}; elapsedMs={watch.ElapsedMilliseconds}; success={ok}");
+            if (!_closing && generation == _openGeneration && !ok)
+            {
+                _opening = false; HideOpening();
+                ShowToast("This video could not be played.");
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            App.Log("open", ex);
+            if (!_closing && generation == _openGeneration)
+            {
+                _opening = false; HideOpening();
+                ShowToast("This video could not be opened.");
+            }
+        }
+        finally { if (entered) _playbackGate.Release(); }
     }
 
     private async Task PickAsync()
@@ -253,26 +521,44 @@ public sealed partial class MainWindow : Window
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
         picker.ViewMode = PickerViewMode.Thumbnail;
         picker.SuggestedStartLocation = PickerLocationId.VideosLibrary;
-        foreach (var ext in MediaFolder.VideoExtensions) picker.FileTypeFilter.Add(ext);
+        foreach (var ext in MediaFolder.VideoExtensions.Concat(MediaFolder.AudioExtensions)) picker.FileTypeFilter.Add(ext);
         var file = await picker.PickSingleFileAsync();
         if (file != null) OpenFile(file.Path);
+    }
+
+    /// <summary>Open folder, like Screenbox: plays the folder's first video; Previous and Next walk through the rest.</summary>
+    private async Task PickFolderAsync()
+    {
+        var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.VideosLibrary };
+        picker.FileTypeFilter.Add("*");
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        var folder = await picker.PickSingleFolderAsync();
+        if (folder == null) return;
+        var first = await Task.Run(() =>
+        {
+            try { return Directory.EnumerateFiles(folder.Path).Where(MediaFolder.IsVideo).OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase).FirstOrDefault(); }
+            catch { return null; }
+        });
+        if (first != null) OpenFile(first);
+        else ShowToast("There are no videos in that folder.");
     }
 
     // ---------- wiring ----------
 
     private void WireControls()
     {
-        EmptyOpenButton.Click += async (_, _) => await PickAsync();
+        OpenFilesButton.Click += async (_, _) => await PickAsync();
+        OpenFolderItem.Click += async (_, _) => await PickFolderAsync();
         PlayButton.Click += (_, _) => TogglePlay();
         PreviousButton.Click += (_, _) => OpenNeighbour(-1);
         NextButton.Click += (_, _) => OpenNeighbour(1);
         TimeButton.Click += (_, _) => { _showRemaining = !_showRemaining; UpdateTimeText(); };
         VolumeButton.Click += (_, _) => ToggleMute();
         VolumeSlider.ValueChanged += (_, e) => SetVolume((int)e.NewValue, fromSlider: true);
-        TracksButton.Click += (_, _) => ShowTracksMenu();
         FullscreenButton.Click += (_, _) => ToggleFullscreen();
         MoreButton.Click += (_, _) => ShowMoreMenu(MoreButton, null);
-        SeekBar.SeekRequested += OnSeekRequested;
+        RepeatButton.Click += (_, _) => CyclePlayMode();
+        MiniRepeatButton.Click += (_, _) => CyclePlayMode();
 
         Surface.Tapped += (_, e) => { if (!_saving) { TogglePlay(); ShowBadge(_mp != null && _mp.IsPlaying ? "" : ""); } };
         Surface.DoubleTapped += (_, e) => { if (!_saving) ToggleFullscreen(); e.Handled = true; };
@@ -285,6 +571,8 @@ public sealed partial class MainWindow : Window
         ControlsOverlay.PointerEntered += (_, _) => { _pointerOverControls = true; ShowControls(); };
         ControlsOverlay.PointerExited += (_, _) => { _pointerOverControls = false; RestartIdle(); };
         Root.PreviewKeyDown += OnKeyDown;
+        // A focused button acts on Space when the key comes up, so the release is swallowed in the player too
+        Root.PreviewKeyUp += (_, e) => { if (e.Key == VirtualKey.Space && IsPlayerShowing && e.OriginalSource is not TextBox) e.Handled = true; };
 
         Root.DragOver += (_, e) =>
         {
@@ -311,8 +599,8 @@ public sealed partial class MainWindow : Window
     private void OpenNeighbour(int step)
     {
         if (_path == null || _saving) return;
-        var next = MediaFolder.Neighbour(_path, step);
-        if (next != null) OpenFile(next);
+        var next = NeighbourPath(step);
+        if (next != null) OpenFile(next, showPlayer: !_mini);
     }
 
     private void TogglePlay()
@@ -320,41 +608,59 @@ public sealed partial class MainWindow : Window
         if (_mp == null || _path == null) return;
         if (_ended)
         {
-            OpenFile(_path, _editing ? (long)(_currentSec * 1000) : 0);
+            _ended = false;
+            long start = _editing && _plan != null ? (long)(_plan.KeptRanges()[0].Start * 1000) : 0;
+            _ = StartPlaybackAsync(_path, start, true, _openGeneration, _openCts.Token);
             return;
         }
-        if (_mp.IsPlaying) _mp.SetPause(true); else _mp.SetPause(false);
+        // During a drag the video is held still: play/pause only decides what happens when the drag ends
+        if (_scrubActive) { _scrubResume = !_scrubResume; UpdatePlayIcon(); ShowControls(); return; }
+        _seekSentMs = -1;
+        if (_mp.IsPlaying) PauseHere(); else _mp.SetPause(false);
         UpdatePlayIcon();
         ShowControls();
     }
 
     private void UpdatePlayIcon()
     {
-        bool playing = _mp != null && _mp.IsPlaying;
+        // A drag pauses the video underneath; the button keeps showing what it will do when the drag ends
+        bool playing = _scrubActive ? _scrubResume : _mp != null && _mp.IsPlaying;
         PlayIcon.Glyph = playing ? "" : "";
         ToolTipService.SetToolTip(PlayButton, playing ? "Pause (Space)" : "Play (Space)");
+        MiniPlayIcon.Glyph = PlayIcon.Glyph;
     }
 
-    private void SeekToSeconds(double seconds, bool userInitiated = true)
+    // Jumping around the video (SeekToSeconds, dragging, the clock) lives in MainWindow.Seek.cs
+
+    // ---------- repeat / auto play ----------
+
+    private void CyclePlayMode()
     {
-        if (_mp == null || _path == null) return;
-        double length = CurrentLength;
-        seconds = Math.Clamp(seconds, 0, Math.Max(0, length - 0.05));
-        if (userInitiated) _lastUserSeek = DateTime.UtcNow;
-        _lastMpMs = (long)(seconds * 1000);
-        _lastMpStamp = Stopwatch.GetTimestamp();
-        if (_ended) { OpenFile(_path, _lastMpMs, autoplay: false); return; }
-        _mp.Time = _lastMpMs;
-        SeekBar.Time = seconds;
-        _currentSec = seconds;
-        UpdateTimeText();
+        _settings.PlayMode = _settings.PlayMode switch { "next" => "one", "one" => "off", _ => "next" };
+        SaveSettingsSoon();
+        UpdateRepeatButtons();
+        ShowOsd(_settings.PlayMode switch { "next" => "Auto play next", "one" => "Repeat this one", _ => "Auto play off" });
     }
 
-    private void OnSeekRequested(double seconds, bool final)
+    /// <summary>Accent when on: the repeat-all icon for "next", repeat-one for "one", plain for off.</summary>
+    private void UpdateRepeatButtons()
     {
-        SeekToSeconds(seconds);
-        _currentSec = seconds;
-        UpdateTimeText();
+        string mode = _settings.PlayMode;
+        string glyph = mode == "one" ? "\uE8ED" : "\uE8EE";
+        string tip = mode switch
+        {
+            "next" => "Auto play: plays the next one in the folder",
+            "one" => "Repeat: plays this one again",
+            _ => "Auto play off: stops at the end",
+        };
+        foreach (var (button, icon) in new[] { (RepeatButton, RepeatIcon), (MiniRepeatButton, MiniRepeatIcon) })
+        {
+            icon.Glyph = glyph;
+            if (mode == "off") icon.ClearValue(IconElement.ForegroundProperty);
+            else icon.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(_uiSettings.GetColorValue(Windows.UI.ViewManagement.UIColorType.AccentLight2));
+            ToolTipService.SetToolTip(button, tip);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(button, tip);
+        }
     }
 
     private void SeekBy(double seconds, bool showMessage = true)
@@ -368,24 +674,23 @@ public sealed partial class MainWindow : Window
 
     private void OnTick()
     {
-        if (_mp == null || _path == null) return;
+        if (_mp == null || _path == null || _opening) { HookFrames(false); return; }
         long ms = _mp.Time;
         long now = Stopwatch.GetTimestamp();
-        if (ms != _lastMpMs && ms >= 0)
+        UpdateClock(ms, now);
+        if (_firstSampleGeneration != _openGeneration && ms >= 0 && _playingNow)
         {
-            _lastMpMs = ms;
-            _lastMpStamp = now;
+            _firstSampleGeneration = _openGeneration;
+            App.Event("player.first_time_sample", $"generation={_openGeneration}; mediaTimeMs={ms}; totalOpenMs={_openWatch?.ElapsedMilliseconds}");
         }
-        double shown = _lastMpMs;
-        if (_mp.IsPlaying)
-        {
-            double elapsed = (now - _lastMpStamp) * 1000.0 / Stopwatch.Frequency * Math.Max(0.1, _mp.Rate);
-            shown += Math.Min(elapsed, 400);
-        }
-        double sec = Math.Max(0, shown / 1000.0);
+        HookFrames(_playingNow && !_mini && ControlsOverlay.Opacity > 0);
         double length = CurrentLength;
         if (length > 0 && SeekBar.Length != length && _info == null) SeekBar.Length = length;
+        // During a drag the pointer alone decides the position and the readout
+        if (_scrubActive) return;
+        double sec = Math.Max(0, ClockAt(now) / 1000.0);
         _currentSec = sec;
+        if (_mini) { UpdateMiniProgress(); return; }
         SeekBar.Time = sec;
         UpdateTimeText();
         if (_editing) OnEditTick();
@@ -394,9 +699,10 @@ public sealed partial class MainWindow : Window
     private void UpdateTimeText()
     {
         double length = CurrentLength;
-        TimeText.Text = _showRemaining
+        string text = _showRemaining
             ? "-" + MediaFolder.FormatTime(Math.Max(0, length - _currentSec)) + " / " + MediaFolder.FormatTime(length)
             : MediaFolder.FormatTime(_currentSec) + " / " + MediaFolder.FormatTime(length);
+        if (TimeText.Text != text) TimeText.Text = text;
     }
 
     // ---------- volume ----------
@@ -416,6 +722,7 @@ public sealed partial class MainWindow : Window
             if (_mp != null) _mp.Volume = volume;
         }
         finally { _settingVolume = false; }
+        SaveSettingsSoon();
         UpdateVolumeIcon();
         if (fromSlider && _mp != null && _path != null) ShowOsd("Volume " + volume + "%");
     }
@@ -431,6 +738,13 @@ public sealed partial class MainWindow : Window
         double v = VolumeSlider.Value;
         VolumeIcon.Glyph = v <= 0 ? "" : v < 34 ? "" : v < 67 ? "" : "";
         ToolTipService.SetToolTip(VolumeButton, v <= 0 ? "Unmute (M)" : "Mute (M)");
+        MiniVolumeIcon.Glyph = VolumeIcon.Glyph;
+        ToolTipService.SetToolTip(MiniVolumeButton, v <= 0 ? "Unmute" : "Mute");
+        if (Math.Abs(MiniVolume.Value - v) > 0.5)
+        {
+            _settingMini = true;
+            try { MiniVolume.Value = v; } finally { _settingMini = false; }
+        }
     }
 
     // ---------- full screen ----------
@@ -451,13 +765,13 @@ public sealed partial class MainWindow : Window
     // ---------- controls that fade when idle ----------
 
     private bool KeepControlsVisible =>
-        _path == null || _editing || _saving || _pointerOverControls || _menusOpen > 0 || _mp == null || !_mp.IsPlaying;
+        _path == null || _mini || _editing || _saving || _pointerOverControls || _menusOpen > 0 || _mp == null || !_mp.IsPlaying;
 
     private void ShowControls()
     {
         if (_path == null) return;
-        ControlsOverlay.Opacity = 1;
-        ControlsOverlay.IsHitTestVisible = true;
+        ControlsOverlay.Opacity = _saving ? 0.5 : 1;
+        ControlsOverlay.IsHitTestVisible = !_saving;
         TitleOverlay.Opacity = 1;
         RestartIdle();
     }
@@ -478,45 +792,120 @@ public sealed partial class MainWindow : Window
 
     // ---------- on-screen messages ----------
 
+    // Messages come in with a short fade and a small slide (160 ms ease-out) and leave with a quicker fade
+    // (120 ms). One that is already showing only changes its text, so repeated volume or seek steps never flicker.
+    // Without Windows animations they simply appear and disappear.
+    private bool _osdShown, _badgeShown;
+    private DispatcherQueueTimer _badgeTimer;
+    private int _osdMotion, _badgeMotion, _toastMotion;
+
+    private bool Animate => _uiSettings.AnimationsEnabled;
+
     private void ShowOsd(string text)
     {
         OsdText.Text = text;
-        OsdMessage.Opacity = 1;
         _osdTimer.Stop();
         _osdTimer.Interval = TimeSpan.FromMilliseconds(1100);
         _osdTimer.Start();
+        if (_osdShown) return;
+        _osdShown = true;
+        int motion = ++_osdMotion;
+        if (!Animate) { OsdMessage.Opacity = 1; return; }
+        _ = Motion.Run(null,
+            new Motion.Tween(OsdMessage, "Opacity", OsdMessage.Opacity, 1, 160),
+            new Motion.Tween(OsdMessage.RenderTransform, "X", -8, 0, 160));
     }
 
+    private void HideOsd()
+    {
+        if (!_osdShown) return;
+        _osdShown = false;
+        int motion = ++_osdMotion;
+        if (!Animate) { OsdMessage.Opacity = 0; return; }
+        _ = Motion.Run(null, new Motion.Tween(OsdMessage, "Opacity", OsdMessage.Opacity, 0, 120, Motion.Curve.Linear));
+    }
+
+    /// <summary>The play or pause mark in the middle: grows slightly from 90% as it fades in, fades out after 0.6 s.</summary>
     private void ShowBadge(string glyph)
     {
         OsdBadgeIcon.Glyph = glyph;
-        OsdBadge.Opacity = 1;
-        _osdTimer.Stop();
-        _osdTimer.Interval = TimeSpan.FromMilliseconds(600);
-        _osdTimer.Start();
+        if (_badgeTimer == null)
+        {
+            _badgeTimer = DispatcherQueue.CreateTimer();
+            _badgeTimer.IsRepeating = false;
+            _badgeTimer.Tick += (_, _) => HideBadge();
+        }
+        _badgeTimer.Stop();
+        _badgeTimer.Interval = TimeSpan.FromMilliseconds(600);
+        _badgeTimer.Start();
+        if (_badgeShown) return;
+        _badgeShown = true;
+        ++_badgeMotion;
+        if (!Animate) { OsdBadge.Opacity = 1; return; }
+        var scale = (Microsoft.UI.Xaml.Media.ScaleTransform)OsdBadge.RenderTransform;
+        _ = Motion.Run(null,
+            new Motion.Tween(OsdBadge, "Opacity", OsdBadge.Opacity, 1, 140),
+            new Motion.Tween(scale, "ScaleX", 0.9, 1, 140),
+            new Motion.Tween(scale, "ScaleY", 0.9, 1, 140));
+    }
+
+    private void HideBadge()
+    {
+        if (!_badgeShown) return;
+        _badgeShown = false;
+        ++_badgeMotion;
+        if (!Animate) { OsdBadge.Opacity = 0; return; }
+        _ = Motion.Run(null, new Motion.Tween(OsdBadge, "Opacity", OsdBadge.Opacity, 0, 160, Motion.Curve.Linear));
     }
 
     private Func<Task> _toastAction;
 
-    private void ShowToast(string text, string actionLabel = null, Func<Task> action = null, int seconds = 4)
+    private void ShowToast(string text, string actionLabel = null, Func<Task> action = null, int seconds = 4, string glyph = null)
     {
         ToastText.Text = text;
         _toastAction = action;
         ToastAction.Content = actionLabel ?? "";
         ToastAction.Visibility = actionLabel == null ? Visibility.Collapsed : Visibility.Visible;
-        // sit above the controls when they are showing
-        Toast.Margin = new Thickness(0, 0, 0, _path != null && ControlsOverlay.Visibility == Visibility.Visible ? ControlsOverlay.ActualHeight + 16 : 24);
-        Toast.Visibility = Visibility.Visible;
+        ToastIcon.Glyph = glyph ?? "";
+        ToastIcon.Visibility = glyph == null ? Visibility.Collapsed : Visibility.Visible;
+        PlaceToast();
         _toastTimer.Stop();
         _toastTimer.Interval = TimeSpan.FromSeconds(seconds);
         _toastTimer.Start();
+        bool wasShown = Toast.Visibility == Visibility.Visible && Toast.Opacity > 0.5;
+        Toast.Visibility = Visibility.Visible;
+        Toast.IsHitTestVisible = true;
+        int motion = ++_toastMotion;
+        if (wasShown) return;
+        if (!Animate) { Toast.Opacity = 1; return; }
+        _ = Motion.Run(null,
+            new Motion.Tween(Toast, "Opacity", 0, 1, 160),
+            new Motion.Tween(Toast.RenderTransform, "Y", 10, 0, 160));
     }
 
     private void HideToast()
     {
         _toastTimer.Stop();
-        Toast.Visibility = Visibility.Collapsed;
         _toastAction = null;
+        if (Toast.Visibility != Visibility.Visible) return;
+        int motion = ++_toastMotion;
+        Toast.IsHitTestVisible = false;
+        if (!Animate) { Toast.Visibility = Visibility.Collapsed; return; }
+        _ = Motion.Run(() => { if (motion == _toastMotion) Toast.Visibility = Visibility.Collapsed; },
+            new Motion.Tween(Toast, "Opacity", Toast.Opacity, 0, 120, Motion.Curve.Linear),
+            new Motion.Tween(Toast.RenderTransform, "Y", 0, 6, 120, Motion.Curve.Linear));
+    }
+
+    /// <summary>
+    /// Notices sit just above whatever is at the bottom: the player's controls (12 px above them, so lower when the
+    /// Trim tools are closed), the bottom player, or the window edge. Kept current as the controls change size.
+    /// </summary>
+    private void PlaceToast()
+    {
+        double bottom = _mini ? MiniBarHeight + MiniBarBottom + 12
+            : _path != null && ControlsOverlay.Visibility == Visibility.Visible ? ControlsOverlay.ActualHeight + 12
+            : 24;
+        if (Math.Abs(Toast.Margin.Bottom - bottom) > 0.5) Toast.Margin = new Thickness(0, 0, 0, bottom);
     }
 
     // ---------- keyboard ----------
@@ -524,16 +913,37 @@ public sealed partial class MainWindow : Window
     private static bool Down(VirtualKey key) =>
         InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
 
+    /// <summary>The full player is on screen (not the pages, not the bottom player).</summary>
+    private bool IsPlayerShowing => _path != null && !_mini;
+
     private void OnKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.OriginalSource is TextBox) return;
+        if (_exitingEdit || e.OriginalSource is TextBox) return;
+        if (!_saving && SeekBar.HandleHandleKey(e)) return;
+        // In the player, Space is always play/pause, even when a button such as Compress or Trim still has focus
+        // after a click (the button would otherwise "press" itself). Holding Space does not toggle repeatedly.
+        if (e.Key == VirtualKey.Space && IsPlayerShowing)
+        {
+            e.Handled = true;
+            if (!e.KeyStatus.WasKeyDown && !_saving) { TogglePlay(); ShowBadge(_mp != null && _mp.IsPlaying ? "" : ""); }
+            return;
+        }
         bool ctrl = Down(VirtualKey.Control), shift = Down(VirtualKey.Shift), alt = Down(VirtualKey.Menu);
+        if (_navigatingBack) { e.Handled = true; return; }
+        if (alt && e.Key == VirtualKey.Left) { GoBack(); e.Handled = true; return; }
         if (alt) return;
         var key = e.Key;
+        App.Event("input.key", $"key={key}; ctrl={ctrl}; shift={shift}; editing={_editing}");
 
         if (_saving)
         {
             if (key == VirtualKey.Escape) _saveCts?.Cancel();
+            return;
+        }
+        // Home, Videos and Settings (also with the bottom player) use normal keyboard navigation; only Ctrl+O is ours there
+        if (_path == null || _mini)
+        {
+            if (key == VirtualKey.O && ctrl) { _ = PickAsync(); e.Handled = true; }
             return;
         }
 
@@ -563,7 +973,11 @@ public sealed partial class MainWindow : Window
             case VirtualKey.F:
             case VirtualKey.F11: ToggleFullscreen(); break;
             case VirtualKey.Escape:
-                if (IsFullscreen) ToggleFullscreen(); else handled = false;
+                // One step back each press: full screen, then the editor, then the open screen
+                if (IsFullscreen) ToggleFullscreen();
+                else if (_editing) ToggleEdit();
+                else if (_path != null) _ = CollapseToMiniAsync(true);
+                else handled = false;
                 break;
             case (VirtualKey)190 when shift: ChangeSpeed(+1); break;   // >
             case (VirtualKey)188 when shift: ChangeSpeed(-1); break;   // <
@@ -576,7 +990,7 @@ public sealed partial class MainWindow : Window
             case VirtualKey.N when shift:
             case VirtualKey.PageDown: OpenNeighbour(1); break;
             case VirtualKey.S when shift: _ = SaveSnapshotAsync(); break;
-            case VirtualKey.C: ShowTracksMenu(); break;
+            case VirtualKey.C when !ctrl && !shift: CutAtPlayhead(); break;
             case VirtualKey.E when !ctrl: ToggleEdit(); break;
             default:
                 if (key >= VirtualKey.Number0 && key <= VirtualKey.Number9 && !ctrl)
@@ -591,14 +1005,17 @@ public sealed partial class MainWindow : Window
 
     private void FrameStep(int direction)
     {
-        if (_mp == null || _path == null) return;
+        if (_mp == null || _path == null || _scrubActive) return;
         if (direction > 0)
         {
+            if (_mp.IsPlaying) PauseHere();
             _mp.NextFrame();
+            // Stepping moves the video without a jump, so the player's own time is the truth again
+            _seekSentMs = -1; _seekGuard = false;
         }
         else
         {
-            if (_mp.IsPlaying) _mp.SetPause(true);
+            if (_mp.IsPlaying) PauseForJump();
             SeekToSeconds(_currentSec - 1.0 / 25);
         }
     }
@@ -639,72 +1056,33 @@ public sealed partial class MainWindow : Window
 
     // ---------- menus ----------
 
+    private void OpenLogsFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(App.LogsDir);
+            Process.Start(new ProcessStartInfo(App.LogsDir) { UseShellExecute = true });
+        }
+        catch (Exception ex) { App.Log("Open logs folder", ex); ShowToast("Could not open the logs folder."); }
+    }
+
     private void TrackMenu(MenuFlyout menu)
     {
         menu.Opened += (_, _) => _menusOpen++;
         menu.Closed += (_, _) => { _menusOpen = Math.Max(0, _menusOpen - 1); RestartIdle(); };
     }
 
-    private void ShowTracksMenu()
-    {
-        if (_mp == null || _path == null) return;
-        var menu = new MenuFlyout();
-        TrackMenu(menu);
-
-        menu.Items.Add(new MenuFlyoutItem { Text = "Audio", IsEnabled = false });
-        var audio = _mp.AudioTrackDescription ?? Array.Empty<TrackDescription>();
-        int currentAudio = _mp.AudioTrack;
-        foreach (var t in audio.Where(t => t.Id >= 0))
-        {
-            var id = t.Id;
-            var item = new RadioMenuFlyoutItem { Text = string.IsNullOrWhiteSpace(t.Name) ? "Track " + id : t.Name, GroupName = "audio", IsChecked = id == currentAudio };
-            item.Click += (_, _) => _mp.SetAudioTrack(id);
-            menu.Items.Add(item);
-        }
-        if (!audio.Any(t => t.Id >= 0)) menu.Items.Add(new MenuFlyoutItem { Text = "No audio tracks", IsEnabled = false });
-
-        menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(new MenuFlyoutItem { Text = "Subtitles", IsEnabled = false });
-        var spu = _mp.SpuDescription ?? Array.Empty<TrackDescription>();
-        int currentSpu = _mp.Spu;
-        var off = new RadioMenuFlyoutItem { Text = "Off", GroupName = "spu", IsChecked = currentSpu < 0 };
-        off.Click += (_, _) => _mp.SetSpu(-1);
-        menu.Items.Add(off);
-        foreach (var t in spu.Where(t => t.Id >= 0))
-        {
-            var id = t.Id;
-            var item = new RadioMenuFlyoutItem { Text = string.IsNullOrWhiteSpace(t.Name) ? "Subtitle " + id : t.Name, GroupName = "spu", IsChecked = id == currentSpu };
-            item.Click += (_, _) => _mp.SetSpu(id);
-            menu.Items.Add(item);
-        }
-        menu.Items.Add(new MenuFlyoutSeparator());
-        var add = new MenuFlyoutItem { Text = "Add subtitle file..." };
-        add.Click += async (_, _) => await AddSubtitleAsync();
-        menu.Items.Add(add);
-        menu.Placement = FlyoutPlacementMode.TopEdgeAlignedRight;
-        menu.ShowAt(TracksButton);
-    }
-
-    private async Task AddSubtitleAsync()
-    {
-        var picker = new FileOpenPicker();
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        foreach (var ext in new[] { ".srt", ".ass", ".ssa", ".vtt", ".sub" }) picker.FileTypeFilter.Add(ext);
-        var file = await picker.PickSingleFileAsync();
-        if (file != null && _mp != null) _mp.AddSlave(MediaSlaveType.Subtitle, new Uri(file.Path).AbsoluteUri, true);
-    }
-
+    /// <summary>The 3-dot menu (and right click on the video). Only what has no button of its own.</summary>
     private void ShowMoreMenu(FrameworkElement anchor, Windows.Foundation.Point? at)
     {
         var menu = new MenuFlyout();
         TrackMenu(menu);
-        bool has = _path != null;
+        bool has = _path != null && !_saving;
 
         var open = new MenuFlyoutItem { Text = "Open a file", Icon = new FontIcon { Glyph = "" }, KeyboardAcceleratorTextOverride = "Ctrl+O" };
         open.Click += async (_, _) => await PickAsync();
         menu.Items.Add(open);
-
-        var reveal = new MenuFlyoutItem { Text = "Show in File Explorer", Icon = new FontIcon { Glyph = "" }, IsEnabled = has };
+        var reveal = new MenuFlyoutItem { Text = "Show in File Explorer", Icon = new FontIcon { Glyph = "" }, IsEnabled = has };
         reveal.Click += (_, _) => { if (_path != null) Process.Start("explorer.exe", "/select,\"" + _path + "\""); };
         menu.Items.Add(reveal);
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -713,7 +1091,7 @@ public sealed partial class MainWindow : Window
         foreach (var s in Speeds)
         {
             var rate = s;
-            var item = new RadioMenuFlyoutItem { Text = s.ToString("0.##") + " ×", GroupName = "speed", IsChecked = _mp != null && Math.Abs(_mp.Rate - s) < 0.01f };
+            var item = new RadioMenuFlyoutItem { Text = s == 1f ? "Normal" : s.ToString("0.##") + "×", GroupName = "speed", IsChecked = _mp != null && Math.Abs(_mp.Rate - s) < 0.01f };
             item.Click += (_, _) => SetSpeed(rate);
             speed.Items.Add(item);
         }
@@ -729,17 +1107,10 @@ public sealed partial class MainWindow : Window
         }
         menu.Items.Add(aspect);
 
-        var snap = new MenuFlyoutItem { Text = "Save current frame", Icon = new FontIcon { Glyph = "" }, IsEnabled = has, KeyboardAcceleratorTextOverride = "Shift+S" };
+        var snap = new MenuFlyoutItem { Text = "Save current frame", Icon = new FontIcon { Glyph = "" }, IsEnabled = has, KeyboardAcceleratorTextOverride = "Shift+S" };
         snap.Click += async (_, _) => await SaveSnapshotAsync();
         menu.Items.Add(snap);
         menu.Items.Add(new MenuFlyoutSeparator());
-
-        var edit = new MenuFlyoutItem { Text = _editing ? "Close the editor" : "Cut and compress", Icon = new FontIcon { Glyph = "" }, IsEnabled = has, KeyboardAcceleratorTextOverride = "E" };
-        edit.Click += (_, _) => ToggleEdit();
-        menu.Items.Add(edit);
-        var compress = new MenuFlyoutItem { Text = "Compress video...", IsEnabled = has };
-        compress.Click += (_, _) => OpenCompress();
-        menu.Items.Add(compress);
 
         if (_lastSwap != null)
         {
@@ -747,14 +1118,35 @@ public sealed partial class MainWindow : Window
             undoSave.Click += async (_, _) => await UndoSaveAsync();
             menu.Items.Add(undoSave);
         }
-
-        var fs = new MenuFlyoutItem { Text = IsFullscreen ? "Exit full screen" : "Full screen", Icon = new FontIcon { Glyph = "" }, IsEnabled = has, KeyboardAcceleratorTextOverride = "F" };
-        fs.Click += (_, _) => ToggleFullscreen();
-        menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(fs);
+        var delete = new MenuFlyoutItem { Text = "Move to Recycle Bin", Icon = new FontIcon { Glyph = "" }, IsEnabled = has };
+        delete.Click += async (_, _) => { if (_path != null) await DeleteVideoAsync(_path); };
+        menu.Items.Add(delete);
+        var settings = new MenuFlyoutItem { Text = "Settings", Icon = new FontIcon { Glyph = "" } };
+        settings.IsEnabled = !_editing;
+        settings.Click += (_, _) => OpenSettings();
+        menu.Items.Add(settings);
 
         if (at != null) menu.ShowAt(anchor, new FlyoutShowOptions { Position = at.Value });
         else { menu.Placement = FlyoutPlacementMode.TopEdgeAlignedRight; menu.ShowAt(anchor); }
+    }
+
+    /// <summary>The editor's own overflow: the tools that do not fit on its bar.</summary>
+    private void ShowEditMoreMenu()
+    {
+        if (_plan == null) return;
+        var menu = new MenuFlyout();
+        TrackMenu(menu);
+        var join = new MenuFlyoutItem { Text = "Join with the next section", Icon = new FontIcon { Glyph = "" }, IsEnabled = _plan.PieceCount > 1 };
+        join.Click += (_, _) => DoJoin(); menu.Items.Add(join);
+        if (RedoButton.Visibility != Visibility.Visible)
+        {
+            var redo = new MenuFlyoutItem { Text = "Redo", Icon = new FontIcon { Glyph = "" }, IsEnabled = _plan.CanRedo, KeyboardAcceleratorTextOverride = "Ctrl+Y" };
+            redo.Click += (_, _) => _plan?.Redo(); menu.Items.Add(redo);
+        }
+        var reset = new MenuFlyoutItem { Text = "Remove all cuts", Icon = new FontIcon { Glyph = "" }, IsEnabled = _plan.PieceCount > 1 || !_plan.IsUnchanged };
+        reset.Click += (_, _) => _plan?.Reset(); menu.Items.Add(reset);
+        menu.Placement = FlyoutPlacementMode.TopEdgeAlignedRight;
+        menu.ShowAt(EditMoreButton);
     }
 
     private string _aspect;

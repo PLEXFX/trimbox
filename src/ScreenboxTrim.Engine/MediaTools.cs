@@ -184,6 +184,15 @@ public sealed class MediaTools
     public async Task<long> EstimateCompressedSizeAsync(string source, MediaInfo info, int quality, bool hardware,
         double keptSeconds, CancellationToken ct = default)
     {
+        double video = await MeasureVideoBytesPerSecondAsync(source, info, QualityToCq(quality), hardware, ct) * keptSeconds;
+        double audio = info.HasAudio ? (info.AudioBitrate > 0 ? info.AudioBitrate : 128_000) / 8.0 * keptSeconds : 0;
+        return (long)(video + audio);
+    }
+
+    /// <summary>Encodes three short samples (the video only) at this encoder quality and returns the video bytes per second they came to.</summary>
+    public async Task<double> MeasureVideoBytesPerSecondAsync(string source, MediaInfo info, int cq, bool hardware,
+        CancellationToken ct = default)
+    {
         // Three short samples from different parts of the video, encoded at the same time
         const double sample = 2.0;
         var starts = new List<double>();
@@ -200,7 +209,6 @@ public sealed class MediaTools
                 var args = new List<string> { "-hide_banner", "-v", "error", "-y",
                     "-ss", s.ToString("0.###", CultureInfo.InvariantCulture), "-t", len.ToString("0.###", CultureInfo.InvariantCulture),
                     "-i", source, "-map", "0:v:0", "-an", "-sn", "-dn" };
-                var cq = QualityToCq(quality);
                 if (hardware) args.AddRange(new[] { "-c:v", "hevc_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", cq.ToString(), "-b:v", "0" });
                 else args.AddRange(new[] { "-c:v", "libx265", "-preset", "veryfast", "-crf", (cq + 2).ToString() });
                 args.Add(tmp);
@@ -214,9 +222,7 @@ public sealed class MediaTools
         long bytes = sizes.Where(b => b > 0).Sum();
         double seconds = sizes.Count(b => b > 0) * len;
         if (seconds <= 0) throw new InvalidOperationException("Could not estimate the size.");
-        double video = bytes / seconds * keptSeconds;
-        double audio = info.HasAudio ? (info.AudioBitrate > 0 ? info.AudioBitrate : 128_000) / 8.0 * keptSeconds : 0;
-        return (long)(video + audio);
+        return bytes / seconds;
     }
 
     // ---------- checking ----------
@@ -271,8 +277,20 @@ public sealed class MediaTools
         using var proc = Process.Start(NewStart(exe, args)) ?? throw new InvalidOperationException(exe + " did not start.");
         var outTask = proc.StandardOutput.ReadToEndAsync(ct);
         var errTask = proc.StandardError.ReadToEndAsync(ct);
-        await proc.WaitForExitAsync(ct);
-        return (proc.ExitCode, await outTask, await errTask);
+        using var reg = ct.Register(() => { try { if (!proc.HasExited) proc.Kill(true); } catch { } });
+        try
+        {
+            await proc.WaitForExitAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            return (proc.ExitCode, await outTask, await errTask);
+        }
+        finally
+        {
+            // Cancellation must stop the encoder/probe and drain redirected streams before returning.
+            if (!proc.HasExited) { try { proc.Kill(true); } catch { } }
+            await proc.WaitForExitAsync(CancellationToken.None);
+            try { await Task.WhenAll(outTask, errTask); } catch (OperationCanceledException) { }
+        }
     }
 
     private static ProcessStartInfo NewStart(string exe, IEnumerable<string> args)

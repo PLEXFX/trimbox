@@ -2,8 +2,10 @@ using ScreenboxTrim.Engine;
 
 // Usage: EngineCheck <ffmpeg-folder> <work-folder-with-src.mp4>
 // Works on COPIES of src.mp4 inside the work folder. Never point it at a real video folder.
-var tools = MediaTools.Locate(args[0]);
-var work = args[1];
+bool logicOnly = args.Length == 1 && args[0] == "logic";
+bool diagnosticsOnly = args.Length > 0 && args[0] == "diagnostics";
+var tools = logicOnly || diagnosticsOnly ? null! : MediaTools.Locate(args[0]);
+var work = logicOnly ? "" : args[1];
 
 // Real-file mode: EngineCheck <tools> <work> real <copy-of-a-video>
 // Reports estimate time and accuracy and an SSIM quality score for several slider positions. Reads the file only.
@@ -42,6 +44,55 @@ void Check(string name, bool ok, string detail = "")
     Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  {name}  {detail}");
     if (!ok) failures++;
 }
+
+
+// Exercise the actual logger without launching or automating the app.
+if (!logicOnly)
+{
+    var logWork = Path.Combine(work, "diagnostics-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(logWork);
+    var legacy = Path.Combine(logWork, "crash.log");
+    File.WriteAllText(legacy, "Earlier crash preserved\n");
+    string session;
+    var writeWatch = System.Diagnostics.Stopwatch.StartNew();
+    using (var log = new ScreenboxTrim.DiagnosticLog(logWork, "regression-build"))
+    {
+        session = log.FilePath!;
+        Check("diagnostics are active without an environment switch", File.Exists(session));
+        log.SetMedia("disposable-test.mp4"); log.SetContext("dragging outer start handle");
+        Parallel.For(0, 128, i => log.Write("parallel", "action " + i));
+        var records = File.ReadAllLines(session).Select(line => System.Text.Json.JsonDocument.Parse(line)).ToArray();
+        Check("parallel log records are flushed and valid JSON", records.Count(r => r.RootElement.GetProperty("eventName").GetString() == "parallel") == 128);
+        Check("log records carry file, editor context and elapsed timing", records[^1].RootElement.GetProperty("media").GetString() == "disposable-test.mp4" && records[^1].RootElement.GetProperty("context").GetString() == "dragging outer start handle" && records[^1].RootElement.GetProperty("elapsedMs").GetDouble() >= 0);
+        foreach (var record in records) record.Dispose();
+        for (int i = 0; i < 60; i++) log.Write("recent", "recent-" + i);
+        Exception captured;
+        try { throw new InvalidOperationException("diagnostic regression exception"); } catch (Exception ex) { captured = ex; }
+        log.Exception("UI thread", captured);
+        string report = File.ReadAllText(Directory.GetFiles(log.Folder, "crash-*.txt").Single());
+        Check("crash report includes exception stack, build, media and context", report.Contains("InvalidOperationException") && report.Contains("Program.cs:line") && report.Contains("regression-build") && report.Contains("disposable-test.mp4") && report.Contains("dragging outer start handle"));
+        Check("crash history is preserved", File.ReadAllText(legacy).StartsWith("Earlier crash preserved\n"));
+        Check("crash report has bounded recent actions", report.Contains("recent-59") && !report.Contains("\"message\":\"recent-0\""));
+    }
+    Check("clean shutdown is recorded", File.ReadLines(session).Last().Contains("session.end"));
+    long originalLength = new FileInfo(session).Length;
+    using (var another = new ScreenboxTrim.DiagnosticLog(logWork, "second-build"))
+        Check("new launch uses a separate session log", another.FilePath != session && new FileInfo(session).Length == originalLength);
+    using (var split = new ScreenboxTrim.DiagnosticLog(Path.Combine(logWork, "parts"), "part-test", 512))
+    {
+        var first = split.FilePath!;
+        for (int i = 0; i < 8; i++) split.Write("part", new string('x', 512));
+        Check("large logs split into new parts without removing earlier records", Directory.GetFiles(split.Folder, "session-*.jsonl").Length > 1 && File.Exists(first));
+    }
+    string blocked = Path.Combine(logWork, "not-a-directory");
+    File.WriteAllText(blocked, "fixture");
+    bool survived = true;
+    try { using var log = new ScreenboxTrim.DiagnosticLog(blocked, "unwritable-test"); log.Write("test", "write"); log.Exception("test", new IOException("fixture")); }
+    catch { survived = false; }
+    Check("unwritable logs cannot crash the app", survived);
+    Console.WriteLine("Diagnostic checks and flushed writes: " + writeWatch.ElapsedMilliseconds + " ms");
+}
+if (diagnosticsOnly) return failures;
 
 // ---------------- CutPlan (pure logic) ----------------
 {
@@ -85,12 +136,166 @@ void Check(string name, bool ok, string detail = "")
     Check("keyframe stepping", plan.NextKeyframe(14.1) == 16 && plan.PreviousKeyframe(14.1) == 14 && plan.PreviousKeyframe(14) == 12);
 }
 
+// A completed drag must publish committed undo/redo state to the toolbar.
+{
+    var plan = new CutPlan(60);
+    plan.SetKeyframes(Enumerable.Range(0, 31).Select(i => i * 2.0).ToArray());
+    plan.Split(10); plan.Split(30); plan.Undo();
+    bool notifiedCanRedo = true;
+    plan.Changed += () => notifiedCanRedo = plan.CanRedo;
+    plan.BeginGesture();
+    plan.MoveCutLive(0, 14);
+    plan.EndGesture();
+    Check("drag completion notifies toolbar after clearing redo", !plan.CanRedo && !notifiedCanRedo);
+    plan.Undo();
+    Check("one undo restores entire drag", plan.Cuts.SequenceEqual(new[] { 10.0 }));
+}
+
+// Outer handles, repeated live moves, cancellation, and one-step undo.
+{
+    var plan = new CutPlan(60);
+    plan.SetKeyframes(Enumerable.Range(0, 31).Select(i => i * 2.0).ToArray());
+    plan.BeginGesture();
+    var a = plan.MovePieceEdgeLive(0, true, 9);
+    var b = plan.MovePieceEdgeLive(0, true, 13);
+    plan.EndGesture();
+    Check("start handle trims and snaps without accumulating pieces", a?.Time == 8 && b?.Index == 1 && plan.PieceCount == 2 && plan.KeptRanges().SequenceEqual(new[] { new Piece(12, 60) }));
+    plan.Undo();
+    Check("outer trim undoes as one gesture", plan.PieceCount == 1 && plan.IsUnchanged);
+    plan.Redo();
+    Check("outer trim redoes", plan.KeptRanges().SequenceEqual(new[] { new Piece(12, 60) }));
+    plan.BeginGesture();
+    plan.MovePieceEdgeLive(1, false, 45);
+    plan.MovePieceEdgeLive(1, false, 41);
+    plan.EndGesture();
+    Check("end handle preserves both removed ends", plan.PieceCount == 3 && plan.KeptRanges().SequenceEqual(new[] { new Piece(12, 40) }));
+    plan.BeginGesture();
+    plan.MovePieceEdgeLive(1, true, 20);
+    plan.CancelGesture();
+    Check("interrupted trim restores the original edge", plan.KeptRanges().SequenceEqual(new[] { new Piece(12, 40) }));
+    plan.BeginGesture();
+    var invalid = plan.MovePieceEdgeLive(1, true, 59);
+    plan.EndGesture();
+    Check("handle cannot cross the opposite edge", invalid == null && plan.KeptDuration == 28);
+    var cached = plan.Pieces;
+    Check("reading pieces reuses the current snapshot", ReferenceEquals(cached, plan.Pieces));
+    plan.Reset();
+    Check("piece snapshot invalidates on edits", !ReferenceEquals(cached, plan.Pieces));
+    plan.BeginGesture();
+    plan.MovePieceEdgeLive(0, true, 10);
+    plan.MovePieceEdgeLive(0, true, 0);
+    plan.EndGesture();
+    Check("dragging outer handle back restores full range", plan.PieceCount == 1 && plan.IsUnchanged);
+}
+
+// Rendering must hold a single snapshot while an outer drag adds/removes a piece.
+{
+    foreach (bool start in new[] { true, false })
+    {
+        var plan = new CutPlan(60);
+        plan.SetKeyframes(Enumerable.Range(0, 31).Select(i => i * 2.0).ToArray());
+        plan.BeginGesture(); plan.MovePieceEdgeLive(0, start, start ? 10 : 50);
+        var snapshot = plan.Pieces;
+        plan.CancelGesture();
+        Check("outer-drag render snapshot survives cancellation: " + start, snapshot.Count == 2 && snapshot.All(p => p.Length > 0) && plan.PieceCount == 1);
+    }
+}
+
+// ---------------- Drag notch (where a dragged handle is drawn) ----------------
+{
+    // Keyframe at 100 px, neighbours 60 px away: reach 16 px, hold 6.4 px
+    Check("notch holds the handle on the keyframe", DragNotch.Place(104, 100, 60) == (100, true) && DragNotch.Place(95, 100, 60) == (100, true));
+    Check("outside the reach the handle follows the pointer", DragNotch.Place(120, 100, 60) == (120, false) && DragNotch.Place(70, 100, 60) == (70, false));
+    var (between, held) = DragNotch.Place(110, 100, 60);
+    Check("between hold and reach the handle lags the pointer", !held && between > 100 && between < 110, $"x={between:0.00}");
+    double last = double.NegativeInfinity, maxStep = 0;
+    bool monotonic = true;
+    for (double x = 60; x <= 140; x += 0.25)
+    {
+        double drawn = DragNotch.Place(x, 100, 60).X;
+        if (drawn < last - 1e-9) monotonic = false;
+        if (last > double.NegativeInfinity) maxStep = Math.Max(maxStep, drawn - last);
+        last = drawn;
+    }
+    Check("handle never moves backwards across a notch", monotonic);
+    Check("handle never jumps when leaving the notch", maxStep < 1.5, $"largest step {maxStep:0.00} px for 0.25 px of pointer");
+    Check("dense keyframes leave no notch", DragNotch.Place(101.5, 100, 6) == (101.5, false));
+}
+
+// ---------------- Snap picker (which target a dragged handle holds) ----------------
+{
+    var targets = new[] { 100.0, 104.0, 300.0 };
+    Check("a handle near a target is held by it", SnapPicker.Pick(95, targets, -1) == 0);
+    Check("nothing is held out of reach", SnapPicker.Pick(200, targets, -1) == -1);
+    Check("on a tie the higher priority target wins", SnapPicker.Pick(102, targets, -1) == 0);
+    Check("the nearer of two targets wins", SnapPicker.Pick(107, targets, -1) == 1);
+    Check("a held target is kept until the release reach", SnapPicker.Pick(113, new[] { 100.0 }, 0) == 0 && SnapPicker.Pick(115, new[] { 100.0 }, 0) == -1);
+    Check("a new target needs the reach to take hold", SnapPicker.Pick(111, new[] { 100.0 }, -1) == -1 && SnapPicker.Pick(109, new[] { 100.0 }, -1) == 0);
+    Check("a held target is not given up for one that is only slightly nearer", SnapPicker.Pick(102, new[] { 100.0, 103.5 }, 0) == 0);
+    Check("a held target is given up for one that is clearly nearer", SnapPicker.Pick(110, new[] { 100.0, 111.0 }, 0) == 1);
+    Check("no targets means no snap", SnapPicker.Pick(50, Array.Empty<double>(), -1) == -1 && SnapPicker.Pick(50, Array.Empty<double>(), 0) == -1);
+}
+
+// ---------------- Size curve and estimator plan ----------------
+{
+    var curve = new SizeCurve();
+    Check("the curve has no answer before a measurement", curve.BytesPerSecond(30) == null);
+    curve.Add(30, 1000);
+    Check("one point is scaled by the typical slope", Math.Abs(curve.BytesPerSecond(30)!.Value - 1000) < 1e-6 && curve.BytesPerSecond(22) > 1000 && curve.BytesPerSecond(38) < 1000);
+    curve.Add(38, 500); curve.Add(22, 2000); curve.Add(0, -5); curve.Add(31, double.NaN);
+    Check("bad measurements are ignored", curve.Count == 3);
+    Check("measured points come back exactly", Math.Abs(curve.BytesPerSecond(22)!.Value - 2000) < 1e-6 && Math.Abs(curve.BytesPerSecond(30)!.Value - 1000) < 1e-6 && Math.Abs(curve.BytesPerSecond(38)!.Value - 500) < 1e-6);
+    bool falling = true; double prev = double.MaxValue;
+    for (int cq = 20; cq <= 40; cq++) { double v = curve.BytesPerSecond(cq)!.Value; if (v >= prev) falling = false; prev = v; }
+    Check("a worse quality setting always gives a smaller size", falling);
+    Check("sizes between points follow the log line", Math.Abs(curve.BytesPerSecond(26)!.Value - Math.Sqrt(2000 * 1000)) < 1);
+    Check("beyond the measured points the curve keeps going", curve.BytesPerSecond(20) > 2000 && curve.BytesPerSecond(40) < 500);
+    var odd = new SizeCurve(); odd.Add(22, 1000); odd.Add(38, 1200); // a sample that grew with worse quality
+    Check("an odd pair cannot bend the curve past its limit", odd.BytesPerSecond(40) < odd.BytesPerSecond(38) && odd.BytesPerSecond(20) > odd.BytesPerSecond(22));
+    Check("the plan starts at the slider and spreads out", SizeEstimator.Plan(30).SequenceEqual(new[] { 30, 38, 22 }) && SizeEstimator.Plan(38).SequenceEqual(new[] { 38, 22, 30 }) && SizeEstimator.Plan(20).SequenceEqual(new[] { 20, 38, 30 }));
+    bool spaced = true;
+    for (int cq = 20; cq <= 40; cq++) { var plan = SizeEstimator.Plan(cq); if (plan.Length != 3 || plan.Distinct().Count() != 3 || plan[0] != cq) spaced = false; }
+    Check("every start gives three distinct points", spaced);
+}
+
+// ---------------- Edge limits (what a dragged handle may reach) ----------------
+{
+    var plan = new CutPlan(60);
+    plan.SetKeyframes(Enumerable.Range(0, 31).Select(i => i * 2.0).ToArray());
+    plan.Split(10); plan.Split(30);
+    Check("limits only exist during a drag", plan.EdgeLimits(1, true) == null);
+    plan.BeginGesture();
+    Check("a first piece's start can reach the video start", plan.EdgeLimits(0, true) == (0.0, 10.0));
+    Check("an inner start edge stays inside its neighbours", plan.EdgeLimits(1, true) == (0.0, 30.0));
+    Check("an inner end edge stays inside its neighbours", plan.EdgeLimits(1, false) == (10.0, 60.0));
+    Check("the last piece's end can reach the video end", plan.EdgeLimits(2, false) == (30.0, 60.0));
+    plan.CancelGesture();
+}
+
+if (logicOnly) return failures;
+
 // ---------------- probe and keyframes ----------------
 var info = await tools.ProbeAsync(src);
 Check("probe", info.Duration > 59 && info.VideoCodec == "h264" && info.HasAudio && info.VideoBitrate > 1_000_000,
     $"{info.Duration:0.0}s {info.Width}x{info.Height} {info.VideoCodec} video {info.VideoBitrate / 1e6:0.0} Mbps audio {info.AudioBitrate / 1e3:0} kbps");
 var keys = await tools.KeyframesAsync(src);
 Check("keyframes", keys.Count >= 29, $"{keys.Count} found");
+
+// ---------------- Cancellation must reap child encoders ----------------
+{
+    var beforeIds = System.Diagnostics.Process.GetProcessesByName("ffmpeg").Select(p => { using (p) return p.Id; }).ToHashSet();
+    using var cts = new CancellationTokenSource(80);
+    bool cancelled = false;
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    try { await tools.EstimateCompressedSizeAsync(src, info, 100, false, info.Duration, cts.Token); }
+    catch (OperationCanceledException) { cancelled = true; }
+    var observed = System.Diagnostics.Process.GetProcessesByName("ffmpeg").Select(p => { using (p) return (Id: p.Id, Running: !p.HasExited); }).Where(p => !beforeIds.Contains(p.Id)).ToArray();
+    Console.WriteLine("Cancellation process observation: " + string.Join(", ", observed.Select(p => p.Id + " running=" + p.Running)));
+    var remaining = observed.Where(p => p.Running).ToArray();
+    Check("cancelled estimate reaps its encoder processes", cancelled && remaining.Length == 0, watch.ElapsedMilliseconds + " ms; remaining=" + remaining.Length);
+}
+
+if (args.Length >= 3 && args[2] == "cancel") return failures;
 
 // ---------------- Saver: lossless cut, replace, undo ----------------
 {
@@ -137,6 +342,24 @@ Console.WriteLine($"hardware HEVC encoder: {hw}");
     Check("estimate is within 25% of the real size", err < 0.25, $"estimate {estimate / 1e6:0.0} MB, real {swap.NewSize / 1e6:0.0} MB, off by {err * 100:0}%");
     FileSwap.Undo(swap);
     Check("undo restored the original", new FileInfo(victim).Length == before);
+}
+
+// ---------------- Estimator: three measured points answer every slider position ----------------
+{
+    var estimator = new SizeEstimator(tools, src, info, hw);
+    var done = new TaskCompletionSource();
+    estimator.Updated += () => { if (estimator.Complete) done.TrySetResult(); };
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    estimator.Start(MediaTools.QualityToCq(50));
+    await Task.WhenAny(done.Task, Task.Delay(180_000));
+    Check("the estimator measures its three points", estimator.Complete && !estimator.Failed && estimator.Points == 3, $"{estimator.Points} points in {watch.Elapsed.TotalSeconds:0.0}s");
+    foreach (int q in new[] { 15, 35, 65, 85 })
+    {
+        long fromCurve = estimator.Estimate(q, info.Duration) ?? 0;
+        long direct = await tools.EstimateCompressedSizeAsync(src, info, q, hw, info.Duration);
+        double off = Math.Abs(fromCurve - direct) / (double)direct;
+        Check($"curve estimate at quality {q} is close to a direct estimate", off < 0.2, $"curve {fromCurve / 1e6:0.00} MB, direct {direct / 1e6:0.00} MB, off by {off * 100:0}%");
+    }
 }
 
 // ---------------- Saver: cancel leaves the original alone ----------------

@@ -1,0 +1,67 @@
+using Microsoft.UI.Xaml;
+
+namespace ScreenboxTrim;
+
+// Test only: scripted checks of Trim snapping and the Compress panel inside the real window.
+public sealed partial class MainWindow
+{
+    private bool _snapTestDone;
+
+    /// <summary>
+    /// SCREENBOXTRIM_TEST_SNAP=1: after the first video plays, opens Trim, splits it, drags the end handle through the snap
+    /// places (Timeline.RunSnapTest), toggles Snap, closes Trim, then opens the Compress panel and logs its size while the
+    /// estimate arrives and while the slider moves. Everything is logged as test.snap.* events.
+    /// </summary>
+    private async void RunSnapTestOnce()
+    {
+        if (_snapTestDone || Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_SNAP") != "1") return;
+        _snapTestDone = true;
+        try
+        {
+            await Task.Delay(1500);
+            EnterEdit(true);
+            await Task.Delay(1500);
+            DoSplitAt(20); DoSplitAt(40);
+            // Park the playhead on a keyframe in the middle section and let the clock settle there
+            PauseHere();
+            SeekToSeconds(30);
+            await Task.Delay(900);
+            SeekBar.SelectedIndex = 1;
+            foreach (var line in SeekBar.RunSnapTest()) App.Event("test.snap", line);
+            await Task.Delay(500);
+            App.Event("test.snap.state", $"pieces={_plan.PieceCount}; unchanged={_plan.IsUnchanged}; summary={EditSummary.Text}; removeLabelW={RemoveLabelHost.ActualWidth:0.0}");
+            SetSnap(false);
+            App.Event("test.snap.button", $"on={_settings.SnapOn}; checked={SnapButton.IsChecked}; seekbar={SeekBar.SnapEnabled}");
+            SetSnap(true);
+            App.Event("test.snap.button", $"on={_settings.SnapOn}; checked={SnapButton.IsChecked}; seekbar={SeekBar.SnapEnabled}");
+            _plan.Reset();
+            await Task.Delay(300);
+            await ExitEditAsync(true);
+            App.Event("test.snap.closed", $"editing={_editing}");
+
+            // Compress panel: how tall it is while the numbers arrive, and how fast the slider answers
+            PrefetchEstimate();
+            await Task.Delay(200);
+            OpenCompress();
+            var panel = (FrameworkElement)CompressFlyout.Content;
+            foreach (int wait in new[] { 100, 700, 1500, 3000 })
+            {
+                await Task.Delay(wait == 100 ? 100 : wait - (wait == 700 ? 100 : wait == 1500 ? 700 : 1500));
+                App.Event("test.snap.compress", $"t={wait}ms; panel={panel.ActualWidth:0}x{panel.ActualHeight:0}; main={EstimateMain.Text}; saved={EstimateSaved.Text}; ring={EstimateRing.IsActive}; points={_sizeEstimator?.Points}; complete={_sizeEstimator?.Complete}");
+            }
+            foreach (int q in new[] { 10, 50, 90 })
+            {
+                QualitySlider.Value = q;
+                App.Event("test.snap.slider", $"quality={q}; main={EstimateMain.Text}; saved={EstimateSaved.Text}");
+            }
+            CompressFlyout.Hide();
+            await Task.Delay(300);
+            OpenCompress();
+            await Task.Delay(60);
+            App.Event("test.snap.reopen", $"main={EstimateMain.Text}; saved={EstimateSaved.Text}; panel={panel.ActualWidth:0}x{panel.ActualHeight:0}");
+            CompressFlyout.Hide();
+            App.Event("test.snap.done", "finished");
+        }
+        catch (Exception ex) { App.Log("snap test", ex); }
+    }
+}

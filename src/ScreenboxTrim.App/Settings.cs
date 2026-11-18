@@ -8,10 +8,54 @@ public sealed class Settings
     public int Volume { get; set; } = 100;
     public bool Muted { get; set; }
     public int CompressQuality { get; set; } = 50;
+    /// <summary>Trim: the Snap button. On, dragged handles hold on their starting spot, the playhead and the ends of the video.</summary>
+    public bool SnapOn { get; set; } = true;
     public int WindowWidth { get; set; } = 1100;
     public int WindowHeight { get; set; } = 700;
     public int WindowX { get; set; } = int.MinValue;
     public int WindowY { get; set; } = int.MinValue;
+
+    // Playback
+    public bool ResumePlayback { get; set; } = true;
+    /// <summary>Old switch, kept only to read older settings files; PlayMode replaced it.</summary>
+    public bool AutoPlayNext { get; set; } = true;
+    /// <summary>What happens at the end of a video: "next" plays the next one in the folder, "one" repeats it, "off" stops.</summary>
+    public string PlayMode { get; set; }
+    /// <summary>Back from the player keeps the video playing in the bottom player; off pauses it there.</summary>
+    public bool KeepPlayingInBar { get; set; } = true;
+    public float DefaultSpeed { get; set; } = 1f;
+    /// <summary>Where each video was left, in milliseconds, newest last.</summary>
+    public Dictionary<string, long> Positions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Videos opened in this app, newest first (at most 30).</summary>
+    public List<string> RecentlyPlayed { get; set; } = new();
+
+    public void AddRecentlyPlayed(string path)
+    {
+        RecentlyPlayed ??= new();
+        RecentlyPlayed.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
+        RecentlyPlayed.Insert(0, path);
+        if (RecentlyPlayed.Count > 30) RecentlyPlayed.RemoveRange(30, RecentlyPlayed.Count - 30);
+    }
+
+    // Subtitles stored in the video (or a .srt beside it). The CC button changes this too.
+    public bool SubtitlesOn { get; set; }
+
+    // Open screen; null means the Windows Videos folder
+    public string RecommendedFolder { get; set; }
+
+    public string RecommendedFolderOrDefault =>
+        !string.IsNullOrEmpty(RecommendedFolder) && Directory.Exists(RecommendedFolder)
+            ? RecommendedFolder
+            : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+
+    // Music page; null means the Windows Music folder
+    public string MusicFolder { get; set; }
+
+    public string MusicFolderOrDefault =>
+        !string.IsNullOrEmpty(MusicFolder) && Directory.Exists(MusicFolder)
+            ? MusicFolder
+            : Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
 
     private static string FilePath => Path.Combine(App.DataDir, "settings.json");
 
@@ -20,10 +64,24 @@ public sealed class Settings
         try
         {
             if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
+            {
+                var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
+                s.Positions = new Dictionary<string, long>(s.Positions ?? new(), StringComparer.OrdinalIgnoreCase);
+                if (s.PlayMode is not ("next" or "one" or "off")) s.PlayMode = s.AutoPlayNext ? "next" : "off";
+                return s;
+            }
         }
         catch { }
-        return new Settings();
+        return new Settings { PlayMode = "next" };
+    }
+
+    public void RememberPosition(string path, long ms)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        Positions.Remove(path);
+        if (ms > 0) Positions[path] = ms;
+        // Keep the most recent 200
+        while (Positions.Count > 200) Positions.Remove(Positions.Keys.First());
     }
 
     public void Save()
@@ -31,7 +89,9 @@ public sealed class Settings
         try
         {
             Directory.CreateDirectory(App.DataDir);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            var tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(tmp, FilePath, true);
         }
         catch { }
     }
