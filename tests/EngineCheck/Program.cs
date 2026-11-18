@@ -272,6 +272,21 @@ if (diagnosticsOnly) return failures;
     plan.CancelGesture();
 }
 
+// ---------------- Copy names and the Recycle Bin check (pure logic) ----------------
+{
+    var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    bool Exists(string p) => taken.Contains(p);
+    string dir = @"C:\Videos";
+    Check("a copy is named (edited)", FileSwap.CopyName(dir + @"\clip.mp4", null, Exists) == dir + @"\clip (edited).mp4");
+    taken.Add(dir + @"\clip (edited).mp4");
+    Check("a taken copy name counts up", FileSwap.CopyName(dir + @"\clip.mp4", null, Exists) == dir + @"\clip (edited 2).mp4");
+    Check("a copy of a copy keeps one suffix", FileSwap.CopyName(dir + @"\clip (edited).mp4", null, Exists) == dir + @"\clip (edited 2).mp4");
+    Check("a compressed copy takes the new extension", FileSwap.CopyName(dir + @"\other.mov", ".mp4", Exists) == dir + @"\other (edited).mp4");
+    Check("a compressed copy skips a taken name", FileSwap.CopyName(dir + @"\clip.mov", ".mp4", Exists) == dir + @"\clip (edited 2).mp4");
+    Check("a network path has no Recycle Bin", FileSwap.CheckRecycleBin(@"\\server\share\clip.mp4") == BinCheck.NoBin);
+    Check("a permanent save cannot be undone", !new SwapResult("a", "b", 1, 1, SaveMode.ReplacePermanently).CanUndo);
+}
+
 if (logicOnly) return failures;
 
 // ---------------- probe and keyframes ----------------
@@ -309,7 +324,7 @@ if (args.Length >= 3 && args[2] == "cancel") return failures;
     plan.SetKeep(3, false); // remove 40-50
     var stages = new List<SaveStage>();
     var saver = new Saver(tools);
-    var swap = await saver.RunAsync(new SaveRequest(victim, SaveKind.Cut, plan.KeptRanges()), keys,
+    var swap = await saver.RunAsync(new SaveRequest(victim, SaveKind.Cut, plan.KeptRanges(), Mode: SaveMode.Replace), keys,
         new Progress<SaveProgress>(p => { if (stages.Count == 0 || stages[^1] != p.Stage) stages.Add(p.Stage); }), CancellationToken.None);
     await Task.Delay(200);
     var after = await tools.ProbeAsync(victim);
@@ -320,6 +335,39 @@ if (args.Length >= 3 && args[2] == "cancel") return failures;
     Check("cut kept the codec", after.VideoCodec == "h264");
     FileSwap.Undo(swap);
     Check("undo restored the original", new FileInfo(victim).Length == before);
+}
+
+// ---------------- Saver: the default saves a copy and leaves the original alone ----------------
+{
+    var victim = Path.Combine(work, "victim-copy.mp4");
+    File.Copy(src, victim, true);
+    foreach (var old in Directory.GetFiles(work, "victim-copy (edited*")) File.Delete(old);
+    long before = new FileInfo(victim).Length;
+    var stamp = File.GetLastWriteTimeUtc(victim);
+    var plan = new CutPlan(info.Duration);
+    plan.SetKeyframes(keys);
+    plan.Split(10); plan.Split(20);
+    plan.SetKeep(1, false); // remove 10-20
+    var stages = new List<SaveStage>();
+    bool released = false;
+    var swap = await new Saver(tools).RunAsync(new SaveRequest(victim, SaveKind.Cut, plan.KeptRanges()), keys,
+        new Progress<SaveProgress>(p => { if (stages.Count == 0 || stages[^1] != p.Stage) stages.Add(p.Stage); }), CancellationToken.None,
+        beforeReplace: () => { released = true; return Task.CompletedTask; });
+    await Task.Delay(200);
+    string expected = Path.Combine(work, "victim-copy (edited).mp4");
+    var copyInfo = await tools.ProbeAsync(swap.NewPath);
+    Check("default save writes a copy named (edited)", swap.Mode == SaveMode.Copy && swap.NewPath == expected && File.Exists(expected), swap.NewPath);
+    Check("the copy is cut", copyInfo.Duration > 49 && copyInfo.Duration < 51.5, $"{copyInfo.Duration:0.0}s");
+    Check("the original is untouched", new FileInfo(victim).Length == before && File.GetLastWriteTimeUtc(victim) == stamp);
+    Check("a copy does not ask the player to let go", !released);
+    Check("copy save went through working, checking, saving", stages.SequenceEqual(new[] { SaveStage.Working, SaveStage.Checking, SaveStage.Saving }), string.Join(",", stages));
+    Check("no temp file left behind after a copy", !Directory.GetFiles(work, ".*screenbox-trim*").Any());
+    var second = await new Saver(tools).RunAsync(new SaveRequest(victim, SaveKind.Cut, plan.KeptRanges()), keys, null, CancellationToken.None);
+    Check("a second copy counts up", Path.GetFileName(second.NewPath) == "victim-copy (edited 2).mp4", second.NewPath);
+    FileSwap.Undo(second);
+    FileSwap.Undo(swap);
+    Check("undo removes the copy and keeps the original", !File.Exists(expected) && !File.Exists(second.NewPath) && new FileInfo(victim).Length == before);
+    Check("the work folder's drive has a Recycle Bin", FileSwap.CheckRecycleBin(victim) == BinCheck.Ok, FileSwap.CheckRecycleBin(victim).ToString());
 }
 
 // ---------------- Saver: compress, estimate, replace, undo ----------------
@@ -335,7 +383,7 @@ Console.WriteLine($"hardware HEVC encoder: {hw}");
     sw.Stop();
     Check("estimate finishes quickly", sw.Elapsed.TotalSeconds < 15, $"{estimate / 1e6:0.0} MB in {sw.Elapsed.TotalSeconds:0.0}s");
 
-    var swap = await new Saver(tools).RunAsync(new SaveRequest(victim, SaveKind.Compress, null, quality, hw), null, null, CancellationToken.None);
+    var swap = await new Saver(tools).RunAsync(new SaveRequest(victim, SaveKind.Compress, null, quality, hw, SaveMode.Replace), null, null, CancellationToken.None);
     var after = await tools.ProbeAsync(victim);
     double err = Math.Abs(estimate - swap.NewSize) / (double)swap.NewSize;
     Check("compress replaced the original with HEVC", after.VideoCodec == "hevc" && Math.Abs(after.Duration - info.Duration) < 1, $"{before / 1e6:0.0} MB -> {swap.NewSize / 1e6:0.0} MB");

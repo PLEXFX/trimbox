@@ -8,6 +8,20 @@ public sealed class Settings
     public int Volume { get; set; } = 100;
     public bool Muted { get; set; }
     public int CompressQuality { get; set; } = 50;
+
+    // Saving
+    /// <summary>Off (the default): a save writes "name (edited).ext" and keeps the original. On: the original goes to the Recycle Bin.</summary>
+    public bool ReplaceOriginal { get; set; }
+    /// <summary>Copies this app saved, mapped to the original they came from, so opening a copy can offer to delete the original.</summary>
+    public Dictionary<string, string> Copies { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public void RememberCopy(string copy, string original)
+    {
+        Copies ??= new(StringComparer.OrdinalIgnoreCase);
+        Copies.Remove(copy);
+        Copies[copy] = original;
+        while (Copies.Count > 100) Copies.Remove(Copies.Keys.First());
+    }
     /// <summary>Trim: the Snap button. On, dragged handles hold on their starting spot, the playhead and the ends of the video.</summary>
     public bool SnapOn { get; set; } = true;
     public int WindowWidth { get; set; } = 1100;
@@ -67,6 +81,7 @@ public sealed class Settings
             {
                 var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
                 s.Positions = new Dictionary<string, long>(s.Positions ?? new(), StringComparer.OrdinalIgnoreCase);
+                s.Copies = new Dictionary<string, string>(s.Copies ?? new(), StringComparer.OrdinalIgnoreCase);
                 if (s.PlayMode is not ("next" or "one" or "off")) s.PlayMode = s.AutoPlayNext ? "next" : "off";
                 return s;
             }

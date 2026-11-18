@@ -1,16 +1,21 @@
 namespace ScreenboxTrim.Engine;
 
 public enum SaveKind { Cut, Compress }
-public enum SaveStage { Working, Checking, Replacing }
+public enum SaveStage { Working, Checking, Replacing, Saving }
 
 public sealed record SaveProgress(SaveStage Stage, double Fraction, string Message);
 
-/// <summary>What to save. For a cut, <see cref="Keep"/> holds the ranges to keep. For compression, <see cref="Quality"/> is 1 to 100.</summary>
-public sealed record SaveRequest(string Source, SaveKind Kind, IReadOnlyList<Piece>? Keep = null, int Quality = 60, bool Hardware = true);
+/// <summary>
+/// What to save. For a cut, <see cref="Keep"/> holds the ranges to keep. For compression, <see cref="Quality"/> is 1 to 100.
+/// <see cref="Mode"/> defaults to Copy: the edit is saved beside the original and the original is left alone.
+/// </summary>
+public sealed record SaveRequest(string Source, SaveKind Kind, IReadOnlyList<Piece>? Keep = null, int Quality = 60, bool Hardware = true,
+    SaveMode Mode = SaveMode.Copy);
 
 /// <summary>
-/// Runs a save from start to finish: write a temporary file next to the original, check it,
-/// then swap it in and send the old file to the Recycle Bin. The original is untouched until the check passes.
+/// Runs a save from start to finish: write a temporary file next to the original and check it. Then, by mode:
+/// Copy gives it its own name beside the original; Replace swaps it in and sends the old file to the Recycle Bin;
+/// ReplacePermanently swaps it in and deletes the old file (only after Thomas chose that). The original is untouched until the check passes.
 /// </summary>
 public sealed class Saver
 {
@@ -18,7 +23,7 @@ public sealed class Saver
     public Saver(MediaTools tools) => _tools = tools;
 
     /// <param name="keyframes">Keyframe times of the source, used to work out how long a stream-copy cut will really be.</param>
-    /// <param name="beforeReplace">Called right before the swap, so the player can let go of the file (it cannot be recycled while open).</param>
+    /// <param name="beforeReplace">Called right before a replace, so the player can let go of the file (it cannot be recycled while open). Not called for a copy.</param>
     public async Task<SwapResult> RunAsync(SaveRequest request, IReadOnlyList<double>? keyframes,
         IProgress<SaveProgress>? progress, CancellationToken ct, Func<Task>? beforeReplace = null)
     {
@@ -31,11 +36,18 @@ public sealed class Saver
         var stem = Path.GetFileNameWithoutExtension(source);
         string ext = request.Kind == SaveKind.Compress ? MediaTools.CompressedExtension(source) : Path.GetExtension(source);
         string temp = Path.Combine(dir, "." + stem + ".screenbox-trim" + ext);
-        string target = Path.Combine(dir, stem + ext);
+        string target = request.Mode == SaveMode.Copy ? FileSwap.CopyName(source, ext) : Path.Combine(dir, stem + ext);
 
         // A different extension means a new file name; never overwrite or recycle a file that is already there.
         if (!string.Equals(target, source, StringComparison.OrdinalIgnoreCase) && File.Exists(target))
             throw new IOException($"A file named \"{Path.GetFileName(target)}\" is already in this folder.");
+
+        // Replace must really go to the Recycle Bin. Find out now, before minutes of work, never at the swap.
+        if (request.Mode == SaveMode.Replace)
+        {
+            var check = FileSwap.CheckRecycleBin(source);
+            if (check != BinCheck.Ok) throw new RecycleBinUnavailableException(check);
+        }
 
         try
         {
@@ -65,9 +77,16 @@ public sealed class Saver
             if (!ok) throw new InvalidDataException(message + " Your original was not changed.");
 
             ct.ThrowIfCancellationRequested();
+            if (request.Mode == SaveMode.Copy)
+            {
+                progress?.Report(new SaveProgress(SaveStage.Saving, 1, "Saving the copy"));
+                File.Move(temp, target);
+                return new SwapResult(source, target, srcSize, new FileInfo(target).Length, SaveMode.Copy);
+            }
             progress?.Report(new SaveProgress(SaveStage.Replacing, 1, "Replacing the original"));
             if (beforeReplace != null) await beforeReplace();
-            return await Task.Run(() => FileSwap.Replace(source, temp, target), CancellationToken.None);
+            bool permanent = request.Mode == SaveMode.ReplacePermanently;
+            return await Task.Run(() => FileSwap.Replace(source, temp, target, permanent), CancellationToken.None);
         }
         catch
         {

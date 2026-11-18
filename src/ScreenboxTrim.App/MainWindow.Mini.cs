@@ -263,6 +263,18 @@ public sealed partial class MainWindow
             ShowToast("Test notice", glyph: "");
             await Task.Delay(300);
             App.Event("test.toast", $"bottom={Toast.Margin.Bottom}; controls={ControlsOverlay.ActualHeight}; opacity={Toast.Opacity}");
+            // A button on a notice was clicked: the notice starts fading out and the next one arrives during that fade
+            HideToast();
+            await Task.Delay(30);
+            ShowToast("Original moved to the Recycle Bin.", "Undo", () => Task.CompletedTask, glyph: "");
+            await Task.Delay(400);
+            App.Event("test.toast_swap", $"opacity={Toast.Opacity}; visible={Toast.Visibility}; hit={Toast.IsHitTestVisible}; hiding={_toastHiding}; text={ToastText.Text}");
+            // And a notice that already finished fading out comes back normally
+            HideToast();
+            await Task.Delay(300);
+            ShowToast("Test notice again");
+            await Task.Delay(400);
+            App.Event("test.toast_again", $"opacity={Toast.Opacity}; visible={Toast.Visibility}; hit={Toast.IsHitTestVisible}");
             EnterEdit(true);
             await Task.Delay(400);
             App.Event("test.toast_trim", $"bottom={Toast.Margin.Bottom}; controls={ControlsOverlay.ActualHeight}; editBarOpacity={EditBar.Opacity}; seekShift={((TranslateTransform)SeekBar.RenderTransform).Y}");

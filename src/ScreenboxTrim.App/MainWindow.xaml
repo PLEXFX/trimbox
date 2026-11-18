@@ -294,6 +294,17 @@
                                     <ComboBox x:Name="SpeedCombo" Grid.Column="2" MinWidth="120" VerticalAlignment="Center" AutomationProperties.Name="Default speed" />
                                 </Grid>
 
+                                <TextBlock Text="Saving" Style="{StaticResource SettingGroup}" />
+                                <Grid Style="{StaticResource SettingCard}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <FontIcon Glyph="&#xE74E;" Style="{StaticResource SettingIcon}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="Replace the original" Style="{StaticResource SettingTitle}" />
+                                        <TextBlock Text="Off: a cut or compress is saved as a new file named &quot;(edited)&quot; and the original stays. On: the original goes to the Recycle Bin." Style="{StaticResource SettingDescription}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="ReplaceToggle" Grid.Column="2" MinWidth="0" OnContent="On" OffContent="Off" AutomationProperties.Name="Replace the original" />
+                                </Grid>
+
                                 <TextBlock Text="Subtitles" Style="{StaticResource SettingGroup}" />
                                 <Grid Style="{StaticResource SettingCard}">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
@@ -697,7 +708,7 @@
             <Border.RenderTransform><TranslateTransform /></Border.RenderTransform>
             <StackPanel Orientation="Horizontal" Spacing="10">
                 <FontIcon x:Name="ToastIcon" FontSize="16" VerticalAlignment="Center" Visibility="Collapsed" />
-                <TextBlock x:Name="ToastText" VerticalAlignment="Center" Margin="0,0,6,1" Typography.NumeralAlignment="Tabular" />
+                <TextBlock x:Name="ToastText" VerticalAlignment="Center" Margin="0,0,6,1" MaxWidth="460" TextTrimming="CharacterEllipsis" Typography.NumeralAlignment="Tabular" />
                 <Button x:Name="ToastAction" Content="Undo" Visibility="Collapsed" />
                 <Button x:Name="ToastClose" AutomationProperties.Name="Dismiss notice" Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Dismiss">
                     <FontIcon Glyph="&#xE711;" FontSize="12" />

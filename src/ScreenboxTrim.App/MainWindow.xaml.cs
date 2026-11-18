@@ -416,6 +416,7 @@ public sealed partial class MainWindow : Window
         _ = UpdateNeighbourButtonsAsync(path, generation);
         ShowControls();
         _ = ProbeAsync(path, generation, openCts.Token);
+        OfferDeleteOriginal(path);
         App.Trace("opened " + path);
     }
 
@@ -872,28 +873,73 @@ public sealed partial class MainWindow : Window
         _toastTimer.Stop();
         _toastTimer.Interval = TimeSpan.FromSeconds(seconds);
         _toastTimer.Start();
-        bool wasShown = Toast.Visibility == Visibility.Visible && Toast.Opacity > 0.5;
+        // Already on screen and not leaving: only the words change. A notice that is fading out (a button on it
+        // was just clicked) is caught where it is and brought back, so the new message never fades away with it.
+        bool shown = Toast.Visibility == Visibility.Visible && !_toastHiding;
+        bool wasHiding = _toastHiding;
         Toast.Visibility = Visibility.Visible;
         Toast.IsHitTestVisible = true;
-        int motion = ++_toastMotion;
-        if (wasShown) return;
-        if (!Animate) { Toast.Opacity = 1; return; }
-        _ = Motion.Run(null,
-            new Motion.Tween(Toast, "Opacity", 0, 1, 160),
-            new Motion.Tween(Toast.RenderTransform, "Y", 10, 0, 160));
+        _toastHiding = false;
+        ++_toastMotion;
+        if (shown) return;
+        var y = (Microsoft.UI.Xaml.Media.TranslateTransform)Toast.RenderTransform;
+        StopToastMotion();
+        if (!Animate) { Toast.Opacity = 1; y.Y = 0; return; }
+        PlayToast(wasHiding ? Toast.Opacity : 0, 1, wasHiding ? y.Y : 10, 0, 160, linear: false, done: null);
     }
 
     private void HideToast()
     {
         _toastTimer.Stop();
         _toastAction = null;
-        if (Toast.Visibility != Visibility.Visible) return;
+        if (Toast.Visibility != Visibility.Visible || _toastHiding) return;
         int motion = ++_toastMotion;
         Toast.IsHitTestVisible = false;
-        if (!Animate) { Toast.Visibility = Visibility.Collapsed; return; }
-        _ = Motion.Run(() => { if (motion == _toastMotion) Toast.Visibility = Visibility.Collapsed; },
-            new Motion.Tween(Toast, "Opacity", Toast.Opacity, 0, 120, Motion.Curve.Linear),
-            new Motion.Tween(Toast.RenderTransform, "Y", 0, 6, 120, Motion.Curve.Linear));
+        _toastHiding = true;
+        StopToastMotion();
+        void Gone() { if (motion != _toastMotion) return; Toast.Visibility = Visibility.Collapsed; _toastHiding = false; }
+        if (!Animate) { Gone(); return; }
+        var y = (Microsoft.UI.Xaml.Media.TranslateTransform)Toast.RenderTransform;
+        PlayToast(Toast.Opacity, 0, y.Y, 6, 120, linear: true, done: Gone);
+    }
+
+    /// <summary>The notice's one running animation, so a new one can stop it instead of both fighting over the same values.</summary>
+    private Microsoft.UI.Xaml.Media.Animation.Storyboard _toastStoryboard;
+    private bool _toastHiding;
+
+    /// <summary>Stops the notice's animation where it is: the values on screen become the plain values.</summary>
+    private void StopToastMotion()
+    {
+        var sb = _toastStoryboard;
+        if (sb == null) return;
+        var y = (Microsoft.UI.Xaml.Media.TranslateTransform)Toast.RenderTransform;
+        double opacity = Toast.Opacity, offset = y.Y;
+        _toastStoryboard = null;
+        sb.Stop();
+        Toast.Opacity = opacity;
+        y.Y = offset;
+    }
+
+    private void PlayToast(double fromOpacity, double toOpacity, double fromY, double toY, int ms, bool linear, Action done)
+    {
+        var y = (Microsoft.UI.Xaml.Media.TranslateTransform)Toast.RenderTransform;
+        // Start values first, so the first frame never shows the end pose (see Motion.Run)
+        Toast.Opacity = fromOpacity;
+        y.Y = fromY;
+        var sb = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
+        sb.Children.Add(linear ? Motion.Linear(Toast, "Opacity", fromOpacity, toOpacity, ms) : Motion.Anim(Toast, "Opacity", fromOpacity, toOpacity, ms));
+        sb.Children.Add(linear ? Motion.Linear(y, "Y", fromY, toY, ms) : Motion.Anim(y, "Y", fromY, toY, ms));
+        sb.Completed += (_, _) =>
+        {
+            if (_toastStoryboard != sb) return;
+            Toast.Opacity = toOpacity;
+            y.Y = toY;
+            _toastStoryboard = null;
+            sb.Stop();
+            done?.Invoke();
+        };
+        _toastStoryboard = sb;
+        sb.Begin();
     }
 
     /// <summary>

@@ -393,6 +393,10 @@ public sealed partial class MainWindow
     private async Task DeleteVideoAsync(string path)
     {
         if (_saving || !File.Exists(path)) return;
+        // Ask before anything closes if the Recycle Bin cannot take it
+        var bin = await Task.Run(() => FileSwap.CheckRecycleBin(path));
+        bool permanent = bin != BinCheck.Ok;
+        if (permanent && !await ConfirmPermanentDeleteAsync(path, bin)) return;
         bool isOpen = string.Equals(path, _path, StringComparison.OrdinalIgnoreCase);
         if (isOpen)
         {
@@ -406,29 +410,36 @@ public sealed partial class MainWindow
             bool wasFull = !_mini;
             await CloseVideoAsync();
             if (_path != null) return;
-            if (!await RecycleAsync(path)) return;
+            if (!await RecycleAsync(path, permanent)) return;
             if (next != null && File.Exists(next)) OpenFile(next, showPlayer: wasFull);
         }
-        else if (!await RecycleAsync(path)) return;
+        else if (!await RecycleAsync(path, permanent)) return;
         if (_path == null) LoadRecent();
     }
 
-    private async Task<bool> RecycleAsync(string path)
+    /// <summary>Recycles a file with Undo. <paramref name="permanent"/> deletes it outright; the caller must have asked first.</summary>
+    private async Task<bool> RecycleAsync(string path, bool permanent = false, string what = null)
     {
         string name = Path.GetFileName(path);
+        // "what" names the file in the notices ("Original"), instead of a long file name that fills the notice
+        string recycled = what == null ? $"Moved {name} to the Recycle Bin." : $"{what} moved to the Recycle Bin.";
+        string deleted = what == null ? $"Deleted {name}." : $"{what} deleted.";
+        string restored = what == null ? $"Restored {name}." : $"{what} restored.";
         try
         {
-            App.Event("delete.start", path);
-            await Task.Run(() => FileSwap.MoveToRecycleBin(path));
+            App.Event("delete.start", $"{path}; permanent={permanent}");
+            if (permanent) await Task.Run(() => File.Delete(path));
+            else await Task.Run(() => FileSwap.MoveToRecycleBin(path));
             _settings.RememberPosition(path, 0);
             _settings.RecentlyPlayed?.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
             SaveSettingsSoon();
-            ShowToast($"Moved {name} to the Recycle Bin.", "Undo", async () =>
+            if (permanent) { ShowToast(deleted, seconds: 6); return true; }
+            ShowToast(recycled, "Undo", async () =>
             {
                 try
                 {
                     await Task.Run(() => FileSwap.RestoreFromRecycleBin(path));
-                    ShowToast("Restored " + name + ".");
+                    ShowToast(restored, glyph: "");
                     if (_path == null) LoadRecent();
                 }
                 catch (Exception ex) { App.Log("undo delete", ex); ShowToast("Could not restore it. It is still in the Recycle Bin.", seconds: 8); }

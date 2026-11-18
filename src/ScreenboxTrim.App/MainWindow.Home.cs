@@ -38,6 +38,7 @@ public sealed partial class MainWindow
         foreach (var s in DefaultSpeeds) SpeedCombo.Items.Add(s == 1f ? "Normal" : s.ToString("0.##") + "×");
         ResumeToggle.Toggled += (_, _) => { if (_loadingSettings) return; _settings.ResumePlayback = ResumeToggle.IsOn; if (!ResumeToggle.IsOn) _settings.Positions.Clear(); SaveSettingsSoon(); };
         KeepPlayingToggle.Toggled += (_, _) => { if (_loadingSettings) return; _settings.KeepPlayingInBar = KeepPlayingToggle.IsOn; SaveSettingsSoon(); };
+        ReplaceToggle.Toggled += (_, _) => { if (_loadingSettings) return; _settings.ReplaceOriginal = ReplaceToggle.IsOn; App.Event("settings.replace", ReplaceToggle.IsOn.ToString()); SaveSettingsSoon(); };
         SubtitlesToggle.Toggled += (_, _) => { if (_loadingSettings) return; _settings.SubtitlesOn = SubtitlesToggle.IsOn; SaveSettingsSoon(); };
         SpeedCombo.SelectionChanged += (_, _) =>
         {
@@ -195,6 +196,7 @@ public sealed partial class MainWindow
         _loadingSettings = true;
         ResumeToggle.IsOn = _settings.ResumePlayback;
         KeepPlayingToggle.IsOn = _settings.KeepPlayingInBar;
+        ReplaceToggle.IsOn = _settings.ReplaceOriginal;
         SubtitlesToggle.IsOn = _settings.SubtitlesOn;
         int speed = Array.FindIndex(DefaultSpeeds, s => Math.Abs(s - _settings.DefaultSpeed) < 0.01f);
         SpeedCombo.SelectedIndex = speed < 0 ? Array.IndexOf(DefaultSpeeds, 1f) : speed;

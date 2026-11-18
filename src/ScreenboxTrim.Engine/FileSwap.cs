@@ -1,19 +1,50 @@
 using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32;
 
 namespace ScreenboxTrim.Engine;
 
-/// <summary>What a replace did, so it can be undone.</summary>
-public sealed record SwapResult(string OriginalPath, string NewPath, long OldSize, long NewSize);
+/// <summary>How a save treats the original. Copy is the default: the original is never touched.</summary>
+public enum SaveMode { Copy, Replace, ReplacePermanently }
+
+/// <summary>Whether a file can go to the Recycle Bin. Anything but Ok means deleting it would be permanent.</summary>
+public enum BinCheck { Ok, NoBin, TooBig }
+
+/// <summary>The Recycle Bin cannot take this file, so moving it there would delete it for good. Nothing was deleted.</summary>
+public sealed class RecycleBinUnavailableException(BinCheck reason) : IOException(reason == BinCheck.TooBig
+    ? "This file is too big for the Recycle Bin, so it was not deleted."
+    : "This drive has no Recycle Bin, so the file was not deleted.")
+{
+    public BinCheck Reason { get; } = reason;
+}
+
+/// <summary>What a save did, so it can be undone. With Copy, <see cref="NewPath"/> is the copy and the original is untouched.</summary>
+public sealed record SwapResult(string OriginalPath, string NewPath, long OldSize, long NewSize, SaveMode Mode = SaveMode.Replace)
+{
+    public bool CanUndo => Mode != SaveMode.ReplacePermanently;
+}
 
 /// <summary>Replaces a file with a new one: the old file goes to the Recycle Bin, the new one takes its place.</summary>
 public static class FileSwap
 {
-    /// <summary>The new file ends up at <paramref name="targetPath"/>. If the target already exists it is recycled first.</summary>
-    public static SwapResult Replace(string originalPath, string newFile, string? targetPath = null)
+    /// <summary>
+    /// The new file ends up at <paramref name="targetPath"/>. If the target already exists it is recycled first.
+    /// With <paramref name="permanent"/> the original is deleted outright (the caller asked first; it cannot be undone).
+    /// </summary>
+    public static SwapResult Replace(string originalPath, string newFile, string? targetPath = null, bool permanent = false)
     {
         targetPath ??= originalPath;
         long oldSize = new FileInfo(originalPath).Length;
         long newSize = new FileInfo(newFile).Length;
+
+        if (permanent)
+        {
+            if (File.Exists(targetPath) && !string.Equals(targetPath, originalPath, StringComparison.OrdinalIgnoreCase))
+                throw new IOException($"A file named \"{Path.GetFileName(targetPath)}\" is already in this folder.");
+            File.Delete(originalPath);
+            File.Move(newFile, targetPath);
+            return new SwapResult(originalPath, targetPath, oldSize, newSize, SaveMode.ReplacePermanently);
+        }
 
         MoveToRecycleBin(originalPath);
         try
@@ -27,26 +58,91 @@ public static class FileSwap
             try { RestoreFromRecycleBin(originalPath); } catch { }
             throw;
         }
-        return new SwapResult(originalPath, targetPath, oldSize, newSize);
+        return new SwapResult(originalPath, targetPath, oldSize, newSize, SaveMode.Replace);
     }
 
-    /// <summary>Removes the new file and brings the original back from the Recycle Bin.</summary>
+    /// <summary>Copy: removes the copy. Replace: removes the new file and brings the original back from the Recycle Bin.</summary>
     public static void Undo(SwapResult swap)
     {
+        if (!swap.CanUndo) throw new InvalidOperationException("The original was deleted for good, so this cannot be undone.");
+        // Removing a copy whose original is gone would leave nothing at all
+        if (swap.Mode == SaveMode.Copy && !File.Exists(swap.OriginalPath))
+            throw new InvalidOperationException("The original is gone, so the copy was kept.");
         // The new file may share the original's path (same name); recycle-free delete is fine, it is our own output.
         if (File.Exists(swap.NewPath)) File.Delete(swap.NewPath);
-        RestoreFromRecycleBin(swap.OriginalPath);
+        if (swap.Mode == SaveMode.Replace) RestoreFromRecycleBin(swap.OriginalPath);
+    }
+
+    /// <summary>
+    /// "clip.mp4" becomes "clip (edited).mp4"; if that is taken, "clip (edited 2).mp4" and so on.
+    /// A copy of a copy keeps one suffix: "clip (edited).mp4" becomes "clip (edited 2).mp4".
+    /// </summary>
+    public static string CopyName(string source, string? extension = null, Func<string, bool>? exists = null)
+    {
+        exists ??= File.Exists;
+        string dir = Path.GetDirectoryName(source)!;
+        string ext = extension ?? Path.GetExtension(source);
+        string stem = System.Text.RegularExpressions.Regex.Replace(Path.GetFileNameWithoutExtension(source), @" \(edited(?: \d+)?\)$", "");
+        for (int n = 1; ; n++)
+        {
+            string name = n == 1 ? $"{stem} (edited){ext}" : $"{stem} (edited {n}){ext}";
+            string path = Path.Combine(dir, name);
+            if (!string.Equals(path, source, StringComparison.OrdinalIgnoreCase) && !exists(path)) return path;
+        }
     }
 
     // ---------- Recycle Bin ----------
 
+    /// <summary>
+    /// Works out, before anything is deleted, whether this file would really go to the Recycle Bin. USB sticks,
+    /// network drives, drives with the Bin turned off, and files bigger than the Bin's size limit are deleted for good.
+    /// </summary>
+    public static BinCheck CheckRecycleBin(string path)
+    {
+        try
+        {
+            string full = Path.GetFullPath(path);
+            string? root = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root) || root.StartsWith(@"\\")) return BinCheck.NoBin;
+            var drive = new DriveInfo(root);
+            if (drive.DriveType != DriveType.Fixed) return BinCheck.NoBin;
+
+            long sizeMb = File.Exists(full) ? new FileInfo(full).Length / (1024 * 1024) : 0;
+            long? maxMb = null;
+            var name = new StringBuilder(64);
+            if (GetVolumeNameForVolumeMountPoint(root, name, (uint)name.Capacity))
+            {
+                // "\\?\Volume{guid}\" -> "{guid}"
+                var m = System.Text.RegularExpressions.Regex.Match(name.ToString(), @"\{[0-9A-Fa-f-]+\}");
+                if (m.Success)
+                {
+                    using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\" + m.Value);
+                    if (key?.GetValue("NukeOnDelete") is int nuke && nuke != 0) return BinCheck.NoBin;
+                    if (key?.GetValue("MaxCapacity") is int cap) maxMb = cap;
+                }
+            }
+            // Without a stored limit Windows uses a share of the drive; 5% is the smallest it picks, so this errs safe.
+            maxMb ??= drive.TotalSize / (1024 * 1024) / 20;
+            return sizeMb >= maxMb ? BinCheck.TooBig : BinCheck.Ok;
+        }
+        catch
+        {
+            // If we cannot tell, assume the worst so nothing is ever deleted silently.
+            return BinCheck.NoBin;
+        }
+    }
+
+    /// <summary>Moves a file to the Recycle Bin. Throws <see cref="RecycleBinUnavailableException"/> instead of deleting it for good.</summary>
     public static void MoveToRecycleBin(string path)
     {
+        var check = CheckRecycleBin(path);
+        if (check != BinCheck.Ok) throw new RecycleBinUnavailableException(check);
         var op = new SHFILEOPSTRUCT
         {
             wFunc = FO_DELETE,
             pFrom = path + "\0\0",
-            fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT,
+            // FOF_WANTNUKEWARNING is the backstop: if Windows would still destroy the file, it asks instead of doing it silently.
+            fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING,
         };
         int rc = SHFileOperation(ref op);
         if (rc != 0 || op.fAnyOperationsAborted)
@@ -89,6 +185,10 @@ public static class FileSwap
     private const ushort FOF_NOCONFIRMATION = 0x0010;
     private const ushort FOF_ALLOWUNDO = 0x0040;
     private const ushort FOF_NOERRORUI = 0x0400;
+    private const ushort FOF_WANTNUKEWARNING = 0x4000;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetVolumeNameForVolumeMountPoint(string lpszVolumeMountPoint, StringBuilder lpszVolumeName, uint cchBufferLength);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 8)]
     private struct SHFILEOPSTRUCT

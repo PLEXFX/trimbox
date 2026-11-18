@@ -458,8 +458,10 @@ public sealed partial class MainWindow
         QualitySlider.Value = Math.Clamp(_settings.CompressQuality, 1, 100);
         _suppressQuality = false;
         CompressNote.Text = _plan != null && !_plan.IsUnchanged
-            ? "Save your cut first, then compress it. The old file goes to the Recycle Bin."
-            : "Replaces the original. The old file goes to the Recycle Bin.";
+            ? "Save your cut first, then compress it."
+            : _settings.ReplaceOriginal
+                ? "Replaces the original. The old file goes to the Recycle Bin."
+                : "Saves a new file named \"(edited)\". The original stays.";
         SetEstimateBar(0, animate: false);
         // Reopening on the same video shows the kept numbers at once
         ShowEstimate();
@@ -576,8 +578,25 @@ public sealed partial class MainWindow
             if (_closing || _saving || generation != _openGeneration) return;
         }
 
+        // Saving a copy is the default. Replace asks first when the Recycle Bin cannot take the original.
+        var mode = SaveMode.Copy;
+        if (_settings.ReplaceOriginal)
+        {
+            int generation = _openGeneration;
+            string checking = _path;
+            var bin = await Task.Run(() => FileSwap.CheckRecycleBin(checking));
+            if (_closing || _saving || generation != _openGeneration) return;
+            if (bin == BinCheck.Ok) mode = SaveMode.Replace;
+            else
+            {
+                var choice = await AskNoRecycleBinAsync(bin);
+                if (choice == null || _closing || _saving || generation != _openGeneration) return;
+                mode = choice.Value;
+            }
+        }
+
         var request = new SaveRequest(_path, kind,
-            kind == SaveKind.Cut ? _plan.KeptRanges() : null, _settings.CompressQuality, _hardware);
+            kind == SaveKind.Cut ? _plan.KeptRanges() : null, _settings.CompressQuality, _hardware, mode);
         var keys = _keys;
         string original = _path;
         // Reopen where you were, unless you were in the last couple of seconds
@@ -585,11 +604,12 @@ public sealed partial class MainWindow
         _closedForSwap = false;
 
         App.Context("Saving " + kind);
-        App.Event("save.start", $"kind={kind}; ranges={request.Keep?.Count ?? 0}; quality={request.Quality}; hardware={request.Hardware}");
+        App.Event("save.start", $"kind={kind}; mode={mode}; ranges={request.Keep?.Count ?? 0}; quality={request.Quality}; hardware={request.Hardware}");
         _saving = true;
         _mp.SetPause(true);
         HideToast();
-        SaveTitle.Text = kind == SaveKind.Cut ? "Cutting video" : "Compressing video";
+        SaveTitle.Text = kind == SaveKind.Cut ? "Cutting video"
+            : _hardware ? "Compressing video" : "Compressing on the processor (slower)";
         SaveBar.IsIndeterminate = false;
         SaveBar.Value = 0;
         SaveDetail.Text = "Starting...";
@@ -625,6 +645,11 @@ public sealed partial class MainWindow
                     SaveDetail.Text = "Replacing the original...";
                     SaveCancel.IsEnabled = false;
                     break;
+                case SaveStage.Saving:
+                    SaveBar.IsIndeterminate = true;
+                    SaveDetail.Text = "Saving the copy...";
+                    SaveCancel.IsEnabled = false;
+                    break;
             }
         });
 
@@ -635,16 +660,34 @@ public sealed partial class MainWindow
                 await Task.Run(() => _mp.Stop());
                 _closedForSwap = true;
             });
-            App.Event("save.complete", $"elapsedMs={watch.ElapsedMilliseconds}; oldBytes={swap.OldSize}; newBytes={swap.NewSize}");
-            _lastSwap = swap;
+            App.Event("save.complete", $"mode={swap.Mode}; elapsedMs={watch.ElapsedMilliseconds}; oldBytes={swap.OldSize}; newBytes={swap.NewSize}");
+            _lastSwap = swap.CanUndo ? swap : null;
             // The file changed, so an old resume spot no longer matches it
-            _settings.RememberPosition(original, 0);
+            if (swap.Mode != SaveMode.Copy) _settings.RememberPosition(original, 0);
             _settings.RememberPosition(swap.NewPath, 0);
+            string sizes = $"{MediaFolder.FormatSize(swap.OldSize)} to {MediaFolder.FormatSize(swap.NewSize)}";
             FinishSave();
             DiscardEditState();
-            OpenFile(swap.NewPath, kind == SaveKind.Compress ? _resumeMs : 0);
-            ShowToast($"Saved. {MediaFolder.FormatSize(swap.OldSize)} to {MediaFolder.FormatSize(swap.NewSize)}",
-                "Undo", UndoSaveAsync, seconds: 12, glyph: "");
+            if (swap.Mode == SaveMode.Copy)
+            {
+                _settings.RememberCopy(swap.NewPath, original);
+                SaveSettingsSoon();
+                // The notice below is this copy's "delete the original" offer, so opening it must not show a second one
+                _copyOffered.Add(swap.NewPath);
+                OpenFile(swap.NewPath, kind == SaveKind.Compress ? _resumeMs : 0);
+                ShowToast($"Saved a copy. {sizes}",
+                    "Delete original", () => DeleteOriginalAsync(swap.NewPath, original), seconds: 15, glyph: "");
+            }
+            else if (!swap.CanUndo)
+            {
+                OpenFile(swap.NewPath, kind == SaveKind.Compress ? _resumeMs : 0);
+                ShowToast($"Saved. {sizes}. Original deleted.", seconds: 10, glyph: "");
+            }
+            else
+            {
+                OpenFile(swap.NewPath, kind == SaveKind.Compress ? _resumeMs : 0);
+                ShowToast($"Saved. {sizes}", "Undo", UndoSaveAsync, seconds: 12, glyph: "");
+            }
         }
         catch (OperationCanceledException)
         {
@@ -681,13 +724,98 @@ public sealed partial class MainWindow
             await Task.Run(() => _mp.Stop());
             await Task.Run(() => FileSwap.Undo(swap));
             _lastSwap = null;
+            if (swap.Mode == SaveMode.Copy)
+            {
+                _settings.Copies.Remove(swap.NewPath);
+                SaveSettingsSoon();
+            }
             OpenFile(swap.OriginalPath, _resumeMs);
-            ShowToast("Restored the original.", glyph: "");
+            ShowToast(swap.Mode == SaveMode.Copy ? "Removed the copy." : "Restored the original.", glyph: "");
         }
         catch (Exception ex)
         {
             App.Log("undo", ex);
-            ShowToast("Could not restore the original: " + ex.Message + " It is in the Recycle Bin.", seconds: 10);
+            ShowToast(swap.Mode == SaveMode.Copy
+                ? "Could not remove the copy: " + ex.Message
+                : "Could not restore the original: " + ex.Message + " It is in the Recycle Bin.", seconds: 10);
         }
+    }
+
+    // ---------- copies and the Recycle Bin ----------
+
+    /// <summary>Copies whose "delete the original" notice already showed in this run, so it does not nag on every open.</summary>
+    private readonly HashSet<string> _copyOffered = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Opening a copy this app saved, while its original is still there, offers once per run to delete the original.</summary>
+    private void OfferDeleteOriginal(string path)
+    {
+        if (_settings.Copies == null || !_settings.Copies.TryGetValue(path, out var original)) return;
+        if (!File.Exists(original)) { _settings.Copies.Remove(path); SaveSettingsSoon(); return; }
+        if (!_copyOffered.Add(path)) return;
+        ShowToast("The original is still in this folder.",
+            "Delete original", () => DeleteOriginalAsync(path, original), seconds: 10);
+    }
+
+    /// <summary>Deletes the original of a checked copy: to the Recycle Bin when it can, otherwise only after asking.</summary>
+    private async Task DeleteOriginalAsync(string copy, string original)
+    {
+        if (!File.Exists(original)) { ShowToast("The original is already gone."); return; }
+        if (!File.Exists(copy)) { ShowToast("The copy is missing, so the original was kept.", seconds: 6); return; }
+        // Undoing the save would remove the copy, which is now the only version
+        var bin = await Task.Run(() => FileSwap.CheckRecycleBin(original));
+        bool permanent = bin != BinCheck.Ok;
+        if (permanent && !await ConfirmPermanentDeleteAsync(original, bin)) return;
+        if (_lastSwap != null && string.Equals(_lastSwap.NewPath, copy, StringComparison.OrdinalIgnoreCase)) _lastSwap = null;
+        if (await RecycleAsync(original, permanent, "Original"))
+        {
+            _settings.Copies.Remove(copy);
+            SaveSettingsSoon();
+        }
+    }
+
+    /// <summary>
+    /// Replace is on but the Recycle Bin cannot take this file. Returns what to do instead, or null to cancel.
+    /// Saving a copy is the default button, so pressing Enter never deletes anything.
+    /// </summary>
+    private async Task<SaveMode?> AskNoRecycleBinAsync(BinCheck reason)
+    {
+        App.Event("save.no_recycle_bin", reason.ToString());
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            Title = "Replace the original?",
+            Content = (reason == BinCheck.TooBig ? "This video is too big for the Recycle Bin" : "This drive has no Recycle Bin") + ", so the original will be deleted permanently.",
+            PrimaryButtonText = "Save a copy",
+            SecondaryButtonText = "Replace anyway",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            RequestedTheme = ElementTheme.Dark,
+        };
+        var result = await dialog.ShowAsync();
+        App.Event("save.no_recycle_bin.choice", result.ToString());
+        return result switch
+        {
+            ContentDialogResult.Primary => SaveMode.Copy,
+            ContentDialogResult.Secondary => SaveMode.ReplacePermanently,
+            _ => null,
+        };
+    }
+
+    /// <summary>A delete that would be permanent (USB stick, network drive, file too big for the Bin) asks first.</summary>
+    private async Task<bool> ConfirmPermanentDeleteAsync(string path, BinCheck reason)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            Title = "Delete permanently?",
+            Content = (reason == BinCheck.TooBig
+                ? $"{Path.GetFileName(path)} is too big for the Recycle Bin, so it can't be restored."
+                : $"This drive has no Recycle Bin, so {Path.GetFileName(path)} can't be restored."),
+            PrimaryButtonText = "Delete",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            RequestedTheme = ElementTheme.Dark,
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 }
