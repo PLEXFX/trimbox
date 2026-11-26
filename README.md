@@ -5,7 +5,9 @@ A video player for Windows 11 that looks like [Screenbox](https://github.com/huy
 - **Player:** plays almost any video through LibVLC. Full-bleed video, controls that fade when idle, audio and subtitle menus, playback speed, aspect ratio, full screen, drag and drop, keyboard shortcuts.
 - **Cut:** press `E` (or Trim). Select a section on the play bar, drag its start/end handles, split at the playhead with `S`, remove unwanted sections, and Save cut. Use More for Join, Redo, Reset, and compression in smaller windows. Cutting does not re-encode, so there is no quality loss. Cuts land on keyframes.
 - **Compress:** HEVC (H.265) with a quality slider that shows the estimated file size. Uses an NVIDIA graphics card when there is one, otherwise the processor.
-- **Saving replaces the original.** The new file is written next to it and checked first, the old file goes to the Recycle Bin, and a message offers Undo.
+- **Saving** makes a checked copy by default. To replace the original, enable **Settings → Saving → Replace the original**. When Windows can recycle the original, the app moves it to the Recycle Bin and offers Undo.
+
+In **0.1.0-beta**, browse videos and music by folder, search both libraries with Ctrl+F, and drag Trim handles to the very start or end of a clip. See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
 ## Diagnostics
 

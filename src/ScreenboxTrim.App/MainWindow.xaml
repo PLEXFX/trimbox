@@ -67,6 +67,12 @@
             <NavigationView x:Name="Nav" PaneDisplayMode="Auto" IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
                             IsTitleBarAutoPaddingEnabled="False" CompactModeThresholdWidth="0" ExpandedModeThresholdWidth="1058"
                             OpenPaneLength="260">
+                <!-- Screenbox's search: top of the menu, Ctrl+F, suggestions while typing, Enter for every result -->
+                <NavigationView.AutoSuggestBox>
+                    <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search" QueryIcon="Find" CornerRadius="6" MinHeight="36"
+                                    AutomationProperties.Name="Search videos and music"
+                                    ToolTipService.ToolTip="Search videos and music (Ctrl+F)" />
+                </NavigationView.AutoSuggestBox>
                 <NavigationView.MenuItems>
                     <NavigationViewItem x:Name="NavHome" Content="Home" Tag="home">
                         <NavigationViewItem.Icon><FontIcon Glyph="&#xE80F;" /></NavigationViewItem.Icon>
@@ -95,24 +101,37 @@
                     <Grid x:Name="HomePage">
                         <Grid.RenderTransform><TranslateTransform /></Grid.RenderTransform>
                         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                        <Grid Padding="36,24,36,16" ColumnSpacing="8">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                            <TextBlock Text="Home" Style="{StaticResource TitleTextBlockStyle}" VerticalAlignment="Center" />
-                            <SplitButton x:Name="OpenFilesButton" Grid.Column="1" VerticalAlignment="Center"
-                                         AutomationProperties.Name="Open files" ToolTipService.ToolTip="Open a video (Ctrl+O)">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon Glyph="&#xE8E5;" FontSize="16" />
-                                    <TextBlock Text="Open files" />
-                                </StackPanel>
-                                <SplitButton.Flyout>
-                                    <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                        <MenuFlyoutItem x:Name="OpenFolderItem" Text="Open folder">
-                                            <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B7;" /></MenuFlyoutItem.Icon>
-                                        </MenuFlyoutItem>
-                                    </MenuFlyout>
-                                </SplitButton.Flyout>
-                            </SplitButton>
-                        </Grid>
+                        <!-- Title, then one row of plain buttons for the things you do most (Thomas, 2026-11-18) -->
+                        <StackPanel Padding="36,24,36,20" Spacing="16">
+                            <TextBlock Text="Home" Style="{StaticResource TitleTextBlockStyle}" />
+                            <StackPanel x:Name="HomeActions" Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="OpenFilesButton" Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="Open files"
+                                        ToolTipService.ToolTip="Open a video or song (Ctrl+O). You can also drop one anywhere in this window.">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <FontIcon Glyph="&#xE8E5;" FontSize="16" />
+                                        <TextBlock Text="Open files" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="OpenFolderButton" ToolTipService.ToolTip="Pick a folder and play its first video">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <FontIcon Glyph="&#xE838;" FontSize="16" />
+                                        <TextBlock Text="Open folder" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="HomeVideosButton" ToolTipService.ToolTip="Every video in your videos folder">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <FontIcon Glyph="&#xE714;" FontSize="16" />
+                                        <TextBlock Text="Videos" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="HomeMusicButton" ToolTipService.ToolTip="Every song in your music folder">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <FontIcon Glyph="&#xE8D6;" FontSize="16" />
+                                        <TextBlock Text="Music" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </StackPanel>
                         <ScrollViewer Grid.Row="1" x:Name="HomeScroll" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                       VerticalScrollMode="Enabled" VerticalScrollBarVisibility="Auto" IsHorizontalRailEnabled="False" ZoomMode="Disabled">
                             <StackPanel x:Name="HomeContent" Padding="36,4,36,36">
@@ -128,7 +147,7 @@
                                         <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
                                     <Button x:Name="ContinueThumbButton" Padding="0" CornerRadius="8" BorderThickness="0" Background="Transparent"
-                                            AutomationProperties.Name="Resume" ToolTipService.ToolTip="Resume">
+                                            AutomationProperties.Name="Resume">
                                         <Grid x:Name="ContinueThumbHost" Width="480" Height="270" CornerRadius="8" Background="#232323">
                                             <FontIcon Glyph="&#xE714;" FontSize="32" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                             <Image x:Name="ContinueImage" Stretch="UniformToFill" />
@@ -172,9 +191,6 @@
 
                                 <!-- Recent and New, built in code -->
                                 <StackPanel x:Name="HomeRows" Spacing="28" />
-
-                                <TextBlock Text="Drop a video anywhere in this window to open it." Margin="0,36,0,0"
-                                           Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                             </StackPanel>
                         </ScrollViewer>
                     </Grid>
@@ -182,7 +198,7 @@
                     <!-- Videos: every video in the folder, grouped by subfolder -->
                     <Grid x:Name="VideosPage" Visibility="Collapsed">
                         <Grid.RenderTransform><TranslateTransform /></Grid.RenderTransform>
-                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                         <Grid Padding="36,24,36,16" ColumnSpacing="12">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                             <TextBlock Text="Videos" Style="{StaticResource TitleTextBlockStyle}" VerticalAlignment="Center" />
@@ -195,12 +211,24 @@
                                 </StackPanel>
                             </Button>
                         </Grid>
-                        <ScrollViewer Grid.Row="1" x:Name="VideosScroll" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                        <!-- Folder cards filter the video grid. -->
+                        <ScrollViewer Grid.Row="1" x:Name="FolderChipsScroll" Visibility="Collapsed" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                                      VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" ZoomMode="Disabled">
+                            <!-- The accent fill behind the picked folder slides to the next one (MainWindow.Pages.cs) -->
+                            <Grid Padding="36,0,36,12">
+                                <Border x:Name="ChipHighlight" HorizontalAlignment="Left" VerticalAlignment="Top" CornerRadius="6" Opacity="0"
+                                        Background="{ThemeResource AccentFillColorDefaultBrush}" IsHitTestVisible="False">
+                                    <Border.RenderTransform><TranslateTransform /></Border.RenderTransform>
+                                </Border>
+                                <StackPanel x:Name="FolderChips" Orientation="Horizontal" Spacing="8" />
+                            </Grid>
+                        </ScrollViewer>
+                        <ScrollViewer Grid.Row="2" x:Name="VideosScroll" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                       VerticalScrollMode="Enabled" VerticalScrollBarVisibility="Auto" IsHorizontalRailEnabled="False" ZoomMode="Disabled">
                             <StackPanel x:Name="VideoGroups" Padding="36,4,36,36" Spacing="28" />
                         </ScrollViewer>
                         <!-- No videos: Screenbox's empty screen -->
-                        <Grid x:Name="VideosEmpty" Grid.Row="1" Visibility="Collapsed" Margin="36,0,36,96" HorizontalAlignment="Center" VerticalAlignment="Center" ColumnSpacing="32">
+                        <Grid x:Name="VideosEmpty" Grid.Row="2" Visibility="Collapsed" Margin="36,0,36,96" HorizontalAlignment="Center" VerticalAlignment="Center" ColumnSpacing="32">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                             <FontIcon Glyph="&#xE714;" FontSize="112" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8" MaxWidth="420">
@@ -219,7 +247,7 @@
                     <!-- Music: every song in the Music folder, like Screenbox's Songs list -->
                     <Grid x:Name="MusicPage" Visibility="Collapsed">
                         <Grid.RenderTransform><TranslateTransform /></Grid.RenderTransform>
-                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                         <Grid Padding="36,24,36,16" ColumnSpacing="12">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                             <TextBlock Text="Music" Style="{StaticResource TitleTextBlockStyle}" VerticalAlignment="Center" />
@@ -232,7 +260,11 @@
                                 </StackPanel>
                             </Button>
                         </Grid>
-                        <ScrollViewer Grid.Row="1" x:Name="MusicScroll" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                        <ScrollViewer Grid.Row="1" x:Name="MusicFoldersScroll" Visibility="Collapsed" HorizontalScrollMode="Enabled"
+                                      HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" ZoomMode="Disabled">
+                            <StackPanel x:Name="MusicFolders" Orientation="Horizontal" Spacing="8" Padding="36,0,36,12" />
+                        </ScrollViewer>
+                        <ScrollViewer Grid.Row="2" x:Name="MusicScroll" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                       VerticalScrollMode="Enabled" VerticalScrollBarVisibility="Auto" IsHorizontalRailEnabled="False" ZoomMode="Disabled">
                             <StackPanel x:Name="MusicContent" Padding="36,4,36,36">
                                 <ItemsRepeater x:Name="SongList">
@@ -241,7 +273,7 @@
                             </StackPanel>
                         </ScrollViewer>
                         <!-- No music: Screenbox's empty screen -->
-                        <Grid x:Name="MusicEmpty" Grid.Row="1" Visibility="Collapsed" Margin="36,0,36,96" HorizontalAlignment="Center" VerticalAlignment="Center" ColumnSpacing="32">
+                        <Grid x:Name="MusicEmpty" Grid.Row="2" Visibility="Collapsed" Margin="36,0,36,96" HorizontalAlignment="Center" VerticalAlignment="Center" ColumnSpacing="32">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                             <FontIcon Glyph="&#xE8D6;" FontSize="112" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8" MaxWidth="420">
@@ -255,6 +287,17 @@
                                 </Button>
                             </StackPanel>
                         </Grid>
+                    </Grid>
+
+                    <!-- Search results, like Screenbox's: grouped by type, built in code (MainWindow.Search.cs) -->
+                    <Grid x:Name="SearchPage" Visibility="Collapsed">
+                        <Grid.RenderTransform><TranslateTransform /></Grid.RenderTransform>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                        <TextBlock x:Name="SearchTitle" Padding="36,24,36,16" Style="{StaticResource TitleTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                        <ScrollViewer Grid.Row="1" x:Name="SearchScroll" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                                      VerticalScrollMode="Enabled" VerticalScrollBarVisibility="Auto" IsHorizontalRailEnabled="False" ZoomMode="Disabled">
+                            <StackPanel x:Name="SearchContent" Padding="36,4,36,36" Spacing="28" />
+                        </ScrollViewer>
                     </Grid>
 
                     <!-- Settings, laid out like Screenbox's -->
@@ -283,6 +326,15 @@
                                         <TextBlock Text="Going back to Home shrinks the video into the bar at the bottom. Off: it pauses there." Style="{StaticResource SettingDescription}" />
                                     </StackPanel>
                                     <ToggleSwitch x:Name="KeepPlayingToggle" Grid.Column="2" MinWidth="0" OnContent="On" OffContent="Off" AutomationProperties.Name="Keep playing in the bottom player" />
+                                </Grid>
+                                <Grid Style="{StaticResource SettingCard}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <FontIcon Glyph="&#xE8B9;" Style="{StaticResource SettingIcon}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="Preview videos on hover" Style="{StaticResource SettingTitle}" />
+                                        <TextBlock Text="Move the mouse across a video card to flip through its frames. The first time, a few frames are made in the background." Style="{StaticResource SettingDescription}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="HoverPreviewToggle" Grid.Column="2" MinWidth="0" OnContent="On" OffContent="Off" AutomationProperties.Name="Preview videos on hover" />
                                 </Grid>
                                 <Grid Style="{StaticResource SettingCard}">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
@@ -359,13 +411,20 @@
             </NavigationView>
         </Grid>
 
+        <!-- Casts the bottom card's shadow. A separate layer that never takes clicks: lifting the card itself (Translation Z)
+             for its shadow made every click on it fall through to the page. Follows MiniBar's place, visibility and motion. -->
+        <Border x:Name="MiniBarShadow" Visibility="Collapsed" VerticalAlignment="Bottom" Height="128" Margin="272,0,12,10"
+                CornerRadius="8" Background="#01000000" IsHitTestVisible="False" Canvas.ZIndex="1" />
+
         <!-- The bottom player, like Screenbox's: the video sits in the box on the left (VideoHost is placed over it) -->
         <Border x:Name="MiniBar" Visibility="Collapsed" VerticalAlignment="Bottom" Height="128" Margin="272,0,12,10" Padding="8"
-                CornerRadius="8" Background="#202020" BorderBrush="#2E2E2E" BorderThickness="1" Canvas.ZIndex="1" RequestedTheme="Dark">
+                CornerRadius="8" Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}" BorderBrush="#3D3D3D" BorderThickness="1" Canvas.ZIndex="1" RequestedTheme="Dark">
             <Border.Resources>
                 <SolidColorBrush x:Key="ButtonBackground" Color="Transparent" />
-                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#1FFFFFFF" />
-                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#14FFFFFF" />
+                <!-- Screenbox's subtle buttons (Styles/Button.xaml SubtleButtonStyle): dark-theme SubtleFill Secondary and Tertiary, TextFill Secondary while pressed -->
+                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#0FFFFFFF" />
+                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#0AFFFFFF" />
+                <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#C5FFFFFF" />
                 <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="Transparent" />
                 <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent" />
                 <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
@@ -454,10 +513,27 @@
             </Grid.ColumnDefinitions>
             <Border x:Name="TitleBackdrop" Grid.ColumnSpan="2" Background="#000000" Opacity="0" IsHitTestVisible="False" />
             <Grid x:Name="TitleScrim" Grid.ColumnSpan="2" Background="#99000000" Visibility="Collapsed" />
-            <Button x:Name="BackButton" Width="40" Height="32" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"
-                    Background="Transparent" BorderThickness="0" AutomationProperties.Name="Back" ToolTipService.ToolTip="Back (Esc)">
-                <FontIcon Glyph="&#xE72B;" FontSize="16" />
-            </Button>
+            <!-- Over the video, like Screenbox's player: a down arrow to shrink to the bottom card, a list of this folder's videos, then the name -->
+            <StackPanel x:Name="PlayerTitleButtons" Orientation="Horizontal" Spacing="4" Margin="4,0,0,0" VerticalAlignment="Center" Visibility="Collapsed">
+                <StackPanel.Resources>
+                    <SolidColorBrush x:Key="ButtonBackground" Color="Transparent" />
+                    <!-- Screenbox's subtle buttons (Styles/Button.xaml SubtleButtonStyle): dark-theme SubtleFill Secondary and Tertiary, TextFill Secondary while pressed -->
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#0FFFFFFF" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#0AFFFFFF" />
+                    <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#C5FFFFFF" />
+                    <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="Transparent" />
+                </StackPanel.Resources>
+                <Button x:Name="BackButton" Width="44" Height="44" Padding="0" CornerRadius="4"
+                        AutomationProperties.Name="Shrink to the bottom player" ToolTipService.ToolTip="Shrink to the bottom player (Esc)">
+                    <FontIcon Glyph="&#xE70D;" FontSize="16" />
+                </Button>
+                <Button x:Name="FolderListButton" Width="44" Height="44" Padding="0" CornerRadius="4"
+                        AutomationProperties.Name="Videos in this folder" ToolTipService.ToolTip="Videos in this folder">
+                    <FontIcon Glyph="&#xE8FD;" FontSize="18" />
+                </Button>
+            </StackPanel>
             <Grid x:Name="TitleDrag" Grid.Column="1" Padding="16,0,140,0" Background="Transparent">
                 <StackPanel x:Name="TitleTexts" VerticalAlignment="Center">
                     <TextBlock x:Name="TitleText" Text="Screenbox Trim" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
@@ -471,8 +547,10 @@
             <Grid.Resources>
                 <!-- Quiet buttons: no fill until hovered, like Screenbox's player buttons -->
                 <SolidColorBrush x:Key="ButtonBackground" Color="Transparent" />
-                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#1FFFFFFF" />
-                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#14FFFFFF" />
+                <!-- Screenbox's subtle buttons (Styles/Button.xaml SubtleButtonStyle): dark-theme SubtleFill Secondary and Tertiary, TextFill Secondary while pressed -->
+                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#0FFFFFFF" />
+                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#0AFFFFFF" />
+                <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#C5FFFFFF" />
                 <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="Transparent" />
                 <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent" />
                 <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
@@ -521,7 +599,7 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2">
+                <StackPanel x:Name="EditTools" Grid.Column="0" Orientation="Horizontal" Spacing="2">
                     <Button x:Name="SplitButton" AutomationProperties.Name="Cut at playhead" Style="{StaticResource PlayerButton}" ToolTipService.ToolTip="Cut at the playhead (C)">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE8C6;" FontSize="16" />
@@ -578,8 +656,14 @@
 
             <local:Timeline x:Name="SeekBar" Grid.Row="0" HorizontalAlignment="Stretch" />
 
-            <!-- Main controls, laid out like Screenbox's -->
+            <!-- Playback buttons use their content for hover feedback. Checked toggles keep their active state. -->
             <Grid Grid.Row="2" ColumnSpacing="4">
+                <Grid.Resources>
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="Transparent" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="Transparent" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="Transparent" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundPressed" Color="Transparent" />
+                </Grid.Resources>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
@@ -599,7 +683,7 @@
                         <TextBlock x:Name="TimeText" Text="0:00 / 0:00" Typography.NumeralAlignment="Tabular" />
                     </Button>
                 </StackPanel>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
+                <StackPanel x:Name="PlayBarRight" Grid.Column="2" Orientation="Horizontal" Spacing="2">
                     <Button x:Name="VolumeButton" AutomationProperties.Name="Mute or unmute" Style="{StaticResource PlayerButton}" ToolTipService.ToolTip="Mute (M)">
                         <FontIcon x:Name="VolumeIcon" Glyph="&#xE767;" FontSize="16" />
                     </Button>
@@ -612,28 +696,26 @@
                                   IsEnabled="False" ToolTipService.ToolTip="This video has no subtitles">
                         <FontIcon Glyph="&#xE7F0;" FontSize="16" />
                     </ToggleButton>
+                    <!-- Icon only (Thomas, 2026-11-18): scissors for Trim, a zip folder for Compress -->
                     <ToggleButton x:Name="EditToggle" Style="{StaticResource PlayerToggle}" ToolTipService.ToolTip="Trim video (E)" AutomationProperties.Name="Trim video">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <FontIcon Glyph="&#xE70F;" FontSize="16" />
-                            <TextBlock x:Name="EditToggleLabel" Text="Trim" VerticalAlignment="Center" />
-                        </StackPanel>
+                        <FontIcon Glyph="&#xE8C6;" FontSize="16" />
                     </ToggleButton>
-                    <Button x:Name="CompressButton" Style="{StaticResource PlayerButton}" ToolTipService.ToolTip="Make the file smaller" AutomationProperties.Name="Compress">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <FontIcon Glyph="&#xE73F;" FontSize="16" />
-                            <TextBlock x:Name="CompressLabel" Text="Compress" VerticalAlignment="Center" />
-                        </StackPanel>
+                    <Button x:Name="CompressButton" Style="{StaticResource PlayerButton}" ToolTipService.ToolTip="Compress: make the file smaller" AutomationProperties.Name="Compress">
+                        <FontIcon Glyph="&#xF012;" FontSize="16" />
                         <Button.Flyout>
                             <Flyout x:Name="CompressFlyout" Placement="TopEdgeAlignedRight">
-                                <!-- The panel is dark whatever Windows' own theme is, so the frame matches its content -->
+                                <Flyout.SystemBackdrop><DesktopAcrylicBackdrop /></Flyout.SystemBackdrop>
                                 <Flyout.FlyoutPresenterStyle>
                                     <Style TargetType="FlyoutPresenter">
-                                        <Setter Property="Background" Value="#2B2B2B" />
-                                        <Setter Property="BorderBrush" Value="#3D3D3D" />
+                                        <Setter Property="Background" Value="{ThemeResource MenuFlyoutPresenterBackground}" />
+                                        <Setter Property="BorderBrush" Value="{ThemeResource MenuFlyoutPresenterBorderBrush}" />
+                                        <Setter Property="BorderThickness" Value="{ThemeResource MenuFlyoutPresenterBorderThemeThickness}" />
+                                        <Setter Property="CornerRadius" Value="{ThemeResource OverlayCornerRadius}" />
+                                        <Setter Property="Padding" Value="1" />
                                         <Setter Property="RequestedTheme" Value="Dark" />
                                     </Style>
                                 </Flyout.FlyoutPresenterStyle>
-                                <StackPanel Width="340" Spacing="16" RequestedTheme="Dark">
+                                <StackPanel Width="340" Padding="14" Spacing="12" RequestedTheme="Dark">
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                         <TextBlock Text="Compress video" Style="{StaticResource BodyStrongTextBlockStyle}" />

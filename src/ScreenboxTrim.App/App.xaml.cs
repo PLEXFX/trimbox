@@ -18,6 +18,8 @@ public partial class App : Application
         UnhandledException += (_, e) => Log("UI thread", e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log("Background; terminating=" + e.IsTerminating, e.ExceptionObject as Exception);
         TaskScheduler.UnobservedTaskException += (_, e) => Log("Unobserved task", e.Exception);
+        // Before any window or media controls, so Windows shows the app's name instead of "Unknown app"
+        AppIdentity.Apply();
         Trace("Application InitializeComponent begin");
         InitializeComponent();
         Trace("Application InitializeComponent complete");

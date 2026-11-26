@@ -90,7 +90,6 @@ public sealed partial class MainWindow
         bool wide = Root.ActualWidth >= 1000;
         var v = wide ? Visibility.Visible : Visibility.Collapsed;
         SplitLabel.Visibility = RemoveLabelHost.Visibility = SnapLabel.Visibility = v;
-        EditToggleLabel.Visibility = CompressLabel.Visibility = v;
         RedoButton.Visibility = Root.ActualWidth >= 800 ? Visibility.Visible : Visibility.Collapsed;
         EditSummary.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
         VolumeSlider.Visibility = Root.ActualWidth >= 800 ? Visibility.Visible : Visibility.Collapsed;

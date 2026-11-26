@@ -33,6 +33,7 @@ public sealed partial class MainWindow
     private const int MaxSongs = 5000;
     private int _musicGeneration;
     private bool _isAudio;
+    private string _musicFolderFilter;
 
     private void WireMusic()
     {
@@ -78,13 +79,55 @@ public sealed partial class MainWindow
         catch (Exception ex) { App.Log("music", ex); files = new(); }
         if (generation != _musicGeneration || _closing) return;
         App.Event("music.load", "songs=" + files.Count);
-        SongList.ItemsSource = files.Select(f => new Song { Path = f }).ToList();
+        _searchSongs = files.Select(f => new Song { Path = f }).ToList();
+        BuildMusicFolderCards();
+        ApplyMusicFolderFilter();
         MusicCount.Text = files.Count == 0 ? "" : (files.Count >= MaxSongs ? "First " + files.Count : files.Count.ToString()) + (files.Count == 1 ? " song in " : " songs in ") + folder;
         MusicEmpty.Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         MusicScroll.Visibility = files.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         MusicEmptyText.Text = Directory.Exists(folder)
             ? "Your music library doesn't contain any music content. Add the folder your songs are in."
             : "The music folder is not there. Add the folder your songs are in.";
+    }
+
+    private void BuildMusicFolderCards()
+    {
+        MusicFolders.Children.Clear();
+        var folders = _searchSongs.GroupBy(song => Path.GetDirectoryName(song.Path), StringComparer.OrdinalIgnoreCase)
+            .OrderBy(group => Path.GetFileName(group.Key), StringComparer.CurrentCultureIgnoreCase).ToList();
+        MusicFoldersScroll.Visibility = folders.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (folders.Count == 1) _musicFolderFilter = folders[0].Key;
+        else if (!folders.Any(group => string.Equals(group.Key, _musicFolderFilter, StringComparison.OrdinalIgnoreCase)))
+            _musicFolderFilter = null;
+
+        void Add(string title, int count, string path)
+        {
+            var card = BuildFolderCard(title, count, path, "song", "songs");
+            card.Click += (_, _) =>
+            {
+                if (string.Equals(_musicFolderFilter, path, StringComparison.OrdinalIgnoreCase)) return;
+                _musicFolderFilter = path;
+                ApplyMusicFolderFilter();
+                MusicScroll.ChangeView(null, 0, null, true);
+                if (_uiSettings.AnimationsEnabled)
+                    _ = Motion.Run(null, new Motion.Tween(MusicContent, "Opacity", 0, 1, 150, Motion.Curve.Linear));
+            };
+            MusicFolders.Children.Add(card);
+        }
+        if (folders.Count > 1) Add("All songs", _searchSongs.Count, null);
+        foreach (var group in folders)
+        {
+            string name = Path.GetFileName(group.Key);
+            Add(string.IsNullOrEmpty(name) ? group.Key : name, group.Count(), group.Key);
+        }
+    }
+
+    private void ApplyMusicFolderFilter()
+    {
+        SongList.ItemsSource = _musicFolderFilter == null ? _searchSongs
+            : _searchSongs.Where(song => string.Equals(Path.GetDirectoryName(song.Path), _musicFolderFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        foreach (var card in MusicFolders.Children.OfType<Button>())
+            SetFolderCardSelection(card, string.Equals(card.Tag as string, _musicFolderFilter, StringComparison.OrdinalIgnoreCase), paintBackground: true);
     }
 
     private static async Task LoadSongDetailsAsync(Song song)
@@ -117,6 +160,13 @@ public sealed partial class MainWindow
         cover.Children.Add(new FontIcon { Glyph = "", FontSize = 16, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x8A, 0x8A, 0x8A)) });
         var image = new Image { Stretch = Stretch.UniformToFill };
         cover.Children.Add(image);
+        // The song that is open now: its cover is dimmed under an accent speaker, and its title is in the accent colour
+        var playing = new Border
+        {
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xA6, 0, 0, 0)), Visibility = Visibility.Collapsed, IsHitTestVisible = false,
+            Child = new FontIcon { Glyph = "", FontSize = 16, Foreground = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"] },
+        };
+        cover.Children.Add(playing);
         var secondary = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0xC5, 0xC5, 0xC5));
         var title = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] };
         var artist = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Foreground = secondary };
@@ -129,6 +179,13 @@ public sealed partial class MainWindow
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
         Grid.SetColumn(title, 1); Grid.SetColumn(artist, 2); Grid.SetColumn(album, 3); Grid.SetColumn(length, 4);
         row.Children.Add(cover); row.Children.Add(title); row.Children.Add(artist); row.Children.Add(album); row.Children.Add(length);
+        row.SizeChanged += (_, e) =>
+        {
+            bool showAlbum = e.NewSize.Width >= 520;
+            if ((album.Visibility == Visibility.Visible) == showAlbum) return;
+            album.Visibility = showAlbum ? Visibility.Visible : Visibility.Collapsed;
+            row.ColumnDefinitions[3].Width = showAlbum ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        };
 
         void Show()
         {
@@ -136,9 +193,20 @@ public sealed partial class MainWindow
             artist.Text = song.Artist;
             album.Text = song.Album;
             length.Text = song.DurationSeconds > 0 ? MediaFolder.FormatTime(song.DurationSeconds) : "";
+            // A cover that arrives while the row is showing fades in (150 ms), like the video cards' pictures
+            bool arriving = image.Source == null && song.Cover != null;
             image.Source = song.Cover;
+            if (arriving && _uiSettings.AnimationsEnabled && image.XamlRoot != null) _ = Motion.Run(null, new Motion.Tween(image, "Opacity", 0, 1, 150, Motion.Curve.Linear));
+        }
+        void ShowPlaying()
+        {
+            bool now = _path != null && string.Equals(_path, song.Path, StringComparison.OrdinalIgnoreCase);
+            playing.Visibility = now ? Visibility.Visible : Visibility.Collapsed;
+            if (now) title.Foreground = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"];
+            else title.ClearValue(TextBlock.ForegroundProperty);
         }
         Show();
+        ShowPlaying();
         PropertyChangedEventHandler changed = (_, _) => Show();
 
         var button = new Button
@@ -152,11 +220,16 @@ public sealed partial class MainWindow
             song.PropertyChanged -= changed;
             song.PropertyChanged += changed;
             Show();
+            ShowPlaying();
+            _songRows.Add(ShowPlaying);
             if (!song.DetailsRequested) { song.DetailsRequested = true; _ = LoadSongDetailsAsync(song); }
         };
-        button.Unloaded += (_, _) => song.PropertyChanged -= changed;
+        button.Unloaded += (_, _) => { song.PropertyChanged -= changed; _songRows.Remove(ShowPlaying); };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, song.Title);
         ToolTipService.SetToolTip(button, song.Path);
+        // Rows come in one after another with the page (CardsIn) and get the cards' lit edge (Thomas, 2026-11-18)
+        button.Tag = CardMark;
+        AddCardEdge(button, 4f);
         button.Click += (_, _) => OpenFile(song.Path, poster: song.Cover);
         var menu = new MenuFlyout();
         var play = new MenuFlyoutItem { Text = "Play", Icon = new FontIcon { Glyph = "" } };

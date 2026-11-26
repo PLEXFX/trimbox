@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Rectangle = Microsoft.UI.Xaml.Shapes.Rectangle;
@@ -26,6 +27,8 @@ public sealed class RecentVideo : INotifyPropertyChanged
     /// <summary>Set once the thumbnail has been asked for, so a card scrolled into view twice loads it once.</summary>
     public bool ThumbnailRequested { get; set; }
     public double DurationSeconds { get => _duration; set { _duration = value; Changed(nameof(DurationSeconds)); } }
+    /// <summary>The saved position changed (Settings.Positions), so its card redraws its progress line.</summary>
+    public void PositionChanged() => Changed("Position");
     public event PropertyChangedEventHandler PropertyChanged;
     private void Changed(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
@@ -41,13 +44,13 @@ public sealed partial class MainWindow
 
     private void WireLibrary()
     {
-        ContinueResume.Click += (_, _) => { if (_continue != null) OpenFile(_continue.Path, poster: ContinueImage.Source); };
-        ContinueThumbButton.Click += (_, _) => { if (_continue != null) OpenFile(_continue.Path, poster: ContinueImage.Source); };
+        ContinueResume.Click += (_, _) => { if (_continue != null) OpenFrom(ContinueThumbHost, () => OpenFile(_continue.Path, poster: ContinueImage.Source)); };
+        ContinueThumbButton.Click += (_, _) => { if (_continue != null) OpenFrom(ContinueThumbHost, () => OpenFile(_continue.Path, poster: ContinueImage.Source)); };
         ContinueRestart.Click += (_, _) =>
         {
             if (_continue == null) return;
             _settings.RememberPosition(_continue.Path, 0);
-            OpenFile(_continue.Path, poster: _continue.Thumbnail);
+            OpenFrom(ContinueThumbHost, () => OpenFile(_continue.Path, poster: _continue.Thumbnail));
         };
         ContinueThumbButton.ContextFlyout = CardMenu(() => _continue);
         HomeScroll.SizeChanged += (_, _) => LayoutContinueCard();
@@ -104,44 +107,28 @@ public sealed partial class MainWindow
 
         // Continue watching: the newest played video you stopped part way through
         var cont = playedFiles.FirstOrDefault(f => !string.Equals(f.FullName, _path, StringComparison.OrdinalIgnoreCase) && _settings.Positions.TryGetValue(f.FullName, out var ms) && ms > 0);
-        _continue = cont != null ? Get(cont) : null;
-        ShowContinueCard();
-
-        // Home: Recent (what you played here) and New (newest files in the folder), like Screenbox's Recent
-        string folderName = Path.GetFileName(folder.TrimEnd('\\'));
-        HomeRows.Children.Clear();
-        var played16 = playedFiles.Where(f => cont == null || !string.Equals(f.FullName, cont.FullName, StringComparison.OrdinalIgnoreCase)).Take(16).Select(Get).ToList();
-        if (played16.Count > 0) HomeRows.Children.Add(BuildRow("Recent", null, played16));
+        var playedAll = playedFiles.Where(f => cont == null || !string.Equals(f.FullName, cont.FullName, StringComparison.OrdinalIgnoreCase)).Select(Get).ToList();
+        var played16 = playedAll.Take(16).ToList();
         var newest = files.Take(12).Select(Get).ToList();
-        if (newest.Count > 0) HomeRows.Children.Add(BuildRow("New in " + folderName, null, newest));
+        // Search looks through every video the pages know about (MainWindow.Search.cs)
+        _searchVideos = files.Concat(playedFiles).Select(Get).Distinct().ToList();
 
-        HomeWelcome.Visibility = _continue == null && HomeRows.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        HomeWelcomeText.Text = Directory.Exists(folder)
-            ? "Open a video or song, or drop one anywhere in this window. Videos and songs you play show up here."
-            : "Open a video or song, or drop one anywhere in this window. Your videos folder was not found, so pick one on the Videos page.";
-
-        // Videos: every video, one group per folder, the most recently active folder first
-        VideoGroups.Children.Clear();
-        string root = Path.GetFullPath(folder).TrimEnd('\\');
-        foreach (var group in files.GroupBy(f => f.DirectoryName ?? "", StringComparer.OrdinalIgnoreCase))
+        // Same files, same order, same Continue card as last time (going back from the player, mostly): keep the
+        // cards and only redraw their progress lines, so nothing is torn down and built again
+        string signature = LibrarySignature(folder, files, playedFiles, cont);
+        if (signature == _librarySignature)
         {
-            string dir = group.Key.TrimEnd('\\');
-            string title = string.Equals(dir, root, StringComparison.OrdinalIgnoreCase) ? folderName : Path.GetFileName(dir);
-            string parent = Path.GetDirectoryName(dir) ?? "";
-            string where = string.Equals(dir, root, StringComparison.OrdinalIgnoreCase) || string.Equals(parent.TrimEnd('\\'), root, StringComparison.OrdinalIgnoreCase)
-                ? "" : Path.GetFileName(parent) + "   ·   ";
-            int n = group.Count();
-            VideoGroups.Children.Add(BuildRow(title, where + (n == 1 ? "1 video" : n + " videos"), group.Select(Get).ToList()));
+            App.Event("home.recent_kept", "Nothing changed; progress lines redrawn");
+            foreach (var f in files.Concat(playedFiles)) Get(f).PositionChanged();
+            UpdateContinueDetail();
         }
-        VideosCount.Text = files.Count == 0 ? "" : (files.Count >= MaxLibraryVideos ? "Newest " + files.Count : files.Count.ToString()) + (files.Count == 1 ? " video in " : " videos in ") + folder;
-        VideosEmpty.Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        VideosScroll.Visibility = files.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        VideosEmptyText.Text = Directory.Exists(folder)
-            ? "Your video library doesn't contain any videos. Add the folder your videos are in."
-            : "The videos folder is not there. Add the folder your videos are in.";
+        else
+        {
+            _librarySignature = signature;
+            RebuildLibrary(folder, files, cont, played16, playedAll, newest, Get, generation);
+        }
 
         // Thumbnails: the Continue card and Home first. Other cards load theirs when they scroll into view.
-        if (_continue != null) _ = LoadContinueFrameAsync(_continue, generation);
         var order = new List<RecentVideo>();
         if (_continue != null) order.Add(_continue);
         order.AddRange(played16); order.AddRange(newest);
@@ -152,6 +139,73 @@ public sealed partial class MainWindow
             item.ThumbnailRequested = true;
             await LoadThumbnailAsync(item);
         }
+    }
+
+    private string _librarySignature;
+
+    /// <summary>Every file on the pages with its size and date, in order, plus the Continue card's video.</summary>
+    private static string LibrarySignature(string folder, List<FileInfo> files, List<FileInfo> played, FileInfo cont)
+    {
+        var text = new System.Text.StringBuilder(folder).Append('|').Append(Directory.Exists(folder)).Append('|').Append(cont?.FullName).Append('|');
+        foreach (var f in played) text.Append(f.FullName).Append(',').Append(f.Length).Append(',').Append(f.LastWriteTimeUtc.Ticks).Append(';');
+        text.Append('|');
+        foreach (var f in files) text.Append(f.FullName).Append(',').Append(f.Length).Append(',').Append(f.LastWriteTimeUtc.Ticks).Append(';');
+        return text.ToString();
+    }
+
+    private void RebuildLibrary(string folder, List<FileInfo> files, FileInfo cont, List<RecentVideo> played16, List<RecentVideo> playedAll, List<RecentVideo> newest, Func<FileInfo, RecentVideo> Get, int generation)
+    {
+        _continue = cont != null ? Get(cont) : null;
+        ShowContinueCard();
+
+        // Home: Recent (what you played here) and New (newest files in the folder), like Screenbox's Recent.
+        // "See all" on Recent shows every played video in place; on New it opens the Videos page.
+        string folderName = Path.GetFileName(folder.TrimEnd('\\'));
+        HomeRows.Children.Clear();
+        if (played16.Count > 0)
+        {
+            bool more = playedAll.Count > played16.Count;
+            HomeRows.Children.Add(BuildRow("Recent", null, played16, linkText: more ? "See all" : null, linkClick: (grid, link) =>
+            {
+                bool showingAll = ReferenceEquals(grid.ItemsSource, playedAll);
+                grid.ItemsSource = showingAll ? played16 : playedAll;
+                link.Content = showingAll ? "See all" : "Show less";
+                App.Event("home.see_all", $"recent; all={!showingAll}");
+            }));
+        }
+        if (newest.Count > 0)
+            HomeRows.Children.Add(BuildRow("New in " + folderName, null, newest, linkText: files.Count > newest.Count ? "See all" : null,
+                linkClick: (_, _) => { _folderFilter = null; ApplyFolderFilter(); SelectNav("videos", animate: true); }));
+
+        HomeWelcome.Visibility = _continue == null && HomeRows.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        HomeWelcomeText.Text = Directory.Exists(folder)
+            ? "Open a video or song, or drop one anywhere in this window. Videos and songs you play show up here."
+            : "Open a video or song, or drop one anywhere in this window. Your videos folder was not found, so pick one on the Videos page.";
+
+        // Videos: every video, one group per folder, the most recently active folder first
+        VideoGroups.Children.Clear();
+        _folderRows.Clear();
+        string root = Path.GetFullPath(folder).TrimEnd('\\');
+        foreach (var group in files.GroupBy(f => f.DirectoryName ?? "", StringComparer.OrdinalIgnoreCase))
+        {
+            string dir = group.Key.TrimEnd('\\');
+            string title = string.Equals(dir, root, StringComparison.OrdinalIgnoreCase) ? folderName : Path.GetFileName(dir);
+            string parent = Path.GetDirectoryName(dir) ?? "";
+            string where = string.Equals(dir, root, StringComparison.OrdinalIgnoreCase) || string.Equals(parent.TrimEnd('\\'), root, StringComparison.OrdinalIgnoreCase)
+                ? "" : Path.GetFileName(parent) + "   ·   ";
+            int n = group.Count();
+            var groupRow = BuildRow(title, where + (n == 1 ? "1 video" : n + " videos"), group.Select(Get).ToList(), foldKey: dir);
+            VideoGroups.Children.Add(groupRow);
+            _folderRows.Add((dir, title, n, groupRow));
+        }
+        BuildFolderChips();
+        VideosCount.Text = files.Count == 0 ? "" : (files.Count >= MaxLibraryVideos ? "Newest " + files.Count : files.Count.ToString()) + (files.Count == 1 ? " video in " : " videos in ") + folder;
+        VideosEmpty.Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        VideosScroll.Visibility = files.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        VideosEmptyText.Text = Directory.Exists(folder)
+            ? "Your video library doesn't contain any videos. Add the folder your videos are in."
+            : "The videos folder is not there. Add the folder your videos are in.";
+        if (_continue != null) _ = LoadContinueFrameAsync(_continue, generation);
     }
 
     private const int MaxLibraryVideos = 1000;
@@ -228,8 +282,9 @@ public sealed partial class MainWindow
         if (item == null) return;
         _settings.Positions.TryGetValue(item.Path, out var ms);
         double pos = ms / 1000.0;
+        // Time left first: that is what decides whether to resume (Thomas's Home pick, 2026-11-18)
         ContinueDetail.Text = (item.DurationSeconds > 0
-            ? $"{MediaFolder.FormatTime(pos)} of {MediaFolder.FormatTime(item.DurationSeconds)}"
+            ? $"{MediaFolder.FormatTime(Math.Max(0, item.DurationSeconds - pos))} left of {MediaFolder.FormatTime(item.DurationSeconds)}"
             : "Stopped at " + MediaFolder.FormatTime(pos)) + "   ·   " + item.Folder;
         ContinueProgress.Width = item.DurationSeconds > 0 ? ContinueThumbHost.Width * Math.Clamp(pos / item.DurationSeconds, 0, 1) : 0;
     }
@@ -248,16 +303,145 @@ public sealed partial class MainWindow
         UpdateContinueDetail();
     }
 
+    // ---------- folder chips (Videos page) ----------
+
+    private readonly List<(string Dir, string Title, int Count, FrameworkElement Row)> _folderRows = new();
+    private string _folderFilter; // null: all folders
+
+    /// <summary>"All" plus one button per folder; the picked one is filled with the accent colour. Hidden for a single folder.</summary>
+    private void BuildFolderChips()
+    {
+        FolderChips.Children.Clear();
+        if (_folderRows.Count == 1) _folderFilter = _folderRows[0].Dir;
+        else if (_folderFilter != null && !_folderRows.Any(r => string.Equals(r.Dir, _folderFilter, StringComparison.OrdinalIgnoreCase))) _folderFilter = null;
+        FolderChipsScroll.Visibility = _folderRows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_folderRows.Count > 1)
+            FolderChips.Children.Add(VideoFolderCard("All videos", _folderRows.Sum(r => r.Count), null));
+        foreach (var row in _folderRows) FolderChips.Children.Add(VideoFolderCard(row.Title, row.Count, row.Dir));
+        ApplyFolderFilter();
+    }
+
+    private Button BuildFolderCard(string title, int count, string dir, string singular, string plural)
+    {
+        var icon = new FontIcon { Glyph = dir == null ? "" : "", FontSize = 19, HorizontalAlignment = HorizontalAlignment.Left };
+        var name = new TextBlock
+        {
+            Text = title, MaxWidth = 176, TextTrimming = TextTrimming.CharacterEllipsis,
+            Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+        };
+        var countText = new TextBlock
+        {
+            Text = count.ToString("N0", CultureInfo.CurrentCulture) + " " + (count == 1 ? singular : plural),
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            Opacity = 0.8,
+        };
+        Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(countText, Microsoft.UI.Xaml.FontNumeralAlignment.Tabular);
+        var content = new StackPanel { Spacing = 4, Children = { icon, name, countText } };
+        var card = new Button
+        {
+            Content = content, Tag = dir, MinWidth = 136, MinHeight = 84, Padding = new Thickness(12, 8, 12, 8),
+            CornerRadius = new CornerRadius(6), HorizontalContentAlignment = HorizontalAlignment.Left,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, title + ", " + countText.Text);
+        ToolTipService.SetToolTip(card, dir ?? title);
+        AddCardEdge(card);
+        return card;
+    }
+
+    private static void SetFolderCardSelection(Button card, bool selected, bool paintBackground)
+    {
+        var brush = selected ? (Brush)Application.Current.Resources["TextOnAccentFillColorPrimaryBrush"] : null;
+        foreach (var child in ((Panel)card.Content).Children)
+        {
+            if (child is TextBlock text)
+            {
+                if (selected) text.Foreground = brush;
+                else text.ClearValue(TextBlock.ForegroundProperty);
+            }
+            else if (child is FontIcon icon)
+            {
+                if (selected) icon.Foreground = brush;
+                else icon.ClearValue(IconElement.ForegroundProperty);
+            }
+        }
+        if (paintBackground)
+        {
+            if (selected) card.Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+            else card.ClearValue(Control.BackgroundProperty);
+        }
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(card, selected ? "Selected" : "");
+    }
+
+    private Button VideoFolderCard(string title, int count, string dir)
+    {
+        var chip = BuildFolderCard(title, count, dir, "video", "videos");
+        chip.Resources["ButtonBackground"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        chip.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(Windows.UI.Color.FromArgb(0x15, 0xFF, 0xFF, 0xFF));
+        chip.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(Windows.UI.Color.FromArgb(0x0B, 0xFF, 0xFF, 0xFF));
+        chip.Click += (_, _) =>
+        {
+            if (string.Equals(_folderFilter, dir, StringComparison.OrdinalIgnoreCase)) return;
+            _folderFilter = dir;
+            ApplyFolderFilter(animate: true);
+            VideosScroll.ChangeView(null, 0, null, true);
+        };
+        return chip;
+    }
+
+    private void ApplyFolderFilter(bool animate = false)
+    {
+        foreach (var row in _folderRows)
+            row.Row.Visibility = _folderFilter == null || string.Equals(row.Dir, _folderFilter, StringComparison.OrdinalIgnoreCase) ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var chip in FolderChips.Children.OfType<Button>())
+            SetFolderCardSelection(chip, IsPickedChip(chip), paintBackground: false);
+        PlaceChipHighlight(animate);
+        // The newly picked folder's cards fade in (150 ms) instead of popping in
+        if (animate && _uiSettings.AnimationsEnabled) _ = Motion.Run(null, new Motion.Tween(VideoGroups, "Opacity", 0, 1, 150, Motion.Curve.Linear));
+    }
+
+    private bool IsPickedChip(Button chip) =>
+        string.Equals(chip.Tag as string, _folderFilter, StringComparison.OrdinalIgnoreCase) || (chip.Tag == null && _folderFilter == null);
+
     // ---------- rows and cards ----------
 
-    private FrameworkElement BuildRow(string title, string caption, List<RecentVideo> items)
+    /// <param name="foldKey">Videos page: the heading folds its group open and closed; the key remembers it for this run.</param>
+    /// <param name="linkText">Home: "See all" on the right of the heading; <paramref name="linkClick"/> gets the row's grid and the link.</param>
+    private FrameworkElement BuildRow(string title, string caption, List<RecentVideo> items, string foldKey = null,
+        string linkText = null, Action<ItemsRepeater, HyperlinkButton> linkClick = null)
     {
         var row = new StackPanel { Spacing = 8 };
-        var header = new Grid { ColumnSpacing = 10 };
+        var header = new Grid { ColumnSpacing = 10, MinHeight = 32 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.Children.Add(new TextBlock { Text = title, Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"], TextTrimming = TextTrimming.CharacterEllipsis });
-        if (caption != null)
+        var titleText = new TextBlock { Text = title, Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"], TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        // The cards sit in a host whose height can be animated, so folding clips them instead of laying them out again
+        var gridHost = new Grid();
+        FrameworkElement titlePart = titleText;
+        RotateTransform turn = null;
+        if (foldKey != null)
+        {
+            var chevron = new FontIcon { Glyph = "", FontSize = 12, Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"], RenderTransformOrigin = new Windows.Foundation.Point(0.5, 0.5) };
+            turn = new RotateTransform();
+            chevron.RenderTransform = turn;
+            var inner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+            inner.Children.Add(chevron); inner.Children.Add(titleText);
+            var toggle = new Button
+            {
+                Content = inner, Padding = new Thickness(8, 2, 10, 4), Margin = new Thickness(-8, 0, 0, 0), BorderThickness = new Thickness(0),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, "Show or hide " + title);
+            if (_foldedFolders.Contains(foldKey)) { gridHost.Visibility = Visibility.Collapsed; turn.Angle = -90; }
+            titlePart = toggle;
+        }
+        header.Children.Add(titlePart);
+        if (linkText != null)
+        {
+            var link = new HyperlinkButton { Content = linkText, Padding = new Thickness(8, 4, 8, 4), VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(link, 1); header.Children.Add(link);
+            row.Tag = link;
+        }
+        else if (caption != null)
         {
             var c = new TextBlock { Text = caption, Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"], VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 4) };
             c.Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
@@ -279,8 +463,13 @@ public sealed partial class MainWindow
             },
             Margin = new Thickness(-4, 0, -4, 0),
         };
+        gridHost.Children.Add(grid);
+        if (foldKey != null && titlePart is Button foldButton)
+            foldButton.Click += (_, _) => ToggleFold(foldKey, gridHost, grid, turn);
+        if (linkText != null && row.Tag is HyperlinkButton seeAll && linkClick != null)
+            seeAll.Click += (_, _) => linkClick(grid, seeAll);
         row.Children.Add(header);
-        row.Children.Add(grid);
+        row.Children.Add(gridHost);
         return row;
     }
 
@@ -290,6 +479,21 @@ public sealed partial class MainWindow
         thumbHost.Children.Add(new FontIcon { Glyph = "", FontSize = 24, Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"] });
         var image = new Image { Stretch = Stretch.UniformToFill, Source = item.Thumbnail };
         thumbHost.Children.Add(image);
+        // Hover preview: frames from across the video over the thumbnail, picked by where the mouse is, with a thin
+        // line along the bottom showing that spot. Fades in and out over 120 ms.
+        var preview = new Image { Stretch = Stretch.UniformToFill, Opacity = 0, IsHitTestVisible = false };
+        var spot = new Rectangle
+        {
+            Height = 3, Width = 0, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom,
+            Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF)), Opacity = 0, IsHitTestVisible = false,
+        };
+        if (_uiSettings.AnimationsEnabled)
+        {
+            preview.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(120) };
+            spot.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(120) };
+        }
+        thumbHost.Children.Add(preview);
+        thumbHost.Children.Add(spot);
         var track = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Height = 4, Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x80, 0, 0, 0)), Visibility = Visibility.Collapsed };
         var progress = new Rectangle { HorizontalAlignment = HorizontalAlignment.Left, Fill = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"] };
         track.Children.Add(progress);
@@ -302,7 +506,14 @@ public sealed partial class MainWindow
             Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"], Opacity = 0, IsHitTestVisible = false,
             Child = new FontIcon { Glyph = "\uE768", FontSize = 16, Foreground = (Brush)Application.Current.Resources["TextOnAccentFillColorPrimaryBrush"] },
         };
-        if (_uiSettings.AnimationsEnabled) playCircle.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(100) };
+        // It grows in from 80% while fading in (150 ms), and dips to 90% while the card is pressed
+        playCircle.CenterPoint = new System.Numerics.Vector3(20, 20, 0);
+        playCircle.Scale = new System.Numerics.Vector3(0.8f, 0.8f, 1);
+        if (_uiSettings.AnimationsEnabled)
+        {
+            playCircle.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(150) };
+            playCircle.ScaleTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(150) };
+        }
         thumbHost.Children.Add(playCircle);
 
         var detail = new TextBlock
@@ -315,8 +526,10 @@ public sealed partial class MainWindow
 
         void ShowDuration()
         {
+            // Length, size and date, so you can tell what is worth compressing or deleting
             string date = DescribeDate(item.Modified);
-            detail.Text = item.DurationSeconds > 0 ? MediaFolder.FormatTime(item.DurationSeconds) + "   ·   " + date : date;
+            string sizeAndDate = item.Size > 0 ? MediaFolder.FormatSize(item.Size) + "  ·  " + date : date;
+            detail.Text = item.DurationSeconds > 0 ? MediaFolder.FormatTime(item.DurationSeconds) + "  ·  " + sizeAndDate : sizeAndDate;
             if (item.DurationSeconds > 0 && _settings.Positions.TryGetValue(item.Path, out var ms) && ms > 0)
             {
                 progress.Width = CardThumbWidth * Math.Clamp(ms / 1000.0 / item.DurationSeconds, 0, 1);
@@ -327,8 +540,14 @@ public sealed partial class MainWindow
         ShowDuration();
         PropertyChangedEventHandler changed = (_, e) =>
         {
-            if (e.PropertyName == nameof(RecentVideo.Thumbnail)) image.Source = item.Thumbnail;
-            else if (e.PropertyName == nameof(RecentVideo.DurationSeconds)) ShowDuration();
+            if (e.PropertyName == nameof(RecentVideo.Thumbnail))
+            {
+                // A picture that arrives while the card is showing fades in (150 ms) instead of popping in
+                bool arriving = image.Source == null && item.Thumbnail != null;
+                image.Source = item.Thumbnail;
+                if (arriving && _uiSettings.AnimationsEnabled) _ = Motion.Run(null, new Motion.Tween(image, "Opacity", 0, 1, 150, Motion.Curve.Linear));
+            }
+            else if (e.PropertyName == nameof(RecentVideo.DurationSeconds) || e.PropertyName == "Position") ShowDuration();
         };
 
         var title = new TextBlock
@@ -347,9 +566,83 @@ public sealed partial class MainWindow
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0),
             HorizontalContentAlignment = HorizontalAlignment.Left, VerticalContentAlignment = VerticalAlignment.Top,
         };
-        card.PointerEntered += (_, _) => playCircle.Opacity = 1;
-        card.PointerExited += (_, _) => playCircle.Opacity = 0;
-        card.PointerCanceled += (_, _) => playCircle.Opacity = 0;
+        // Screenbox's card press: the whole card shrinks to 95% while held (ItemContainer.xaml, 0.95), and springs back
+        card.Loaded += (_, _) => card.CenterPoint = new System.Numerics.Vector3((float)(CardWidth / 2), (float)(CardHeight / 2), 0);
+        if (_uiSettings.AnimationsEnabled) card.ScaleTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(100) };
+        // Hover preview state: frames load after the mouse rests on the card for 350 ms, so passing over cards costs nothing
+        BitmapImage[] frames = null;
+        bool over = false;
+        int hoverId = 0;
+        Windows.Foundation.Point? last = null;
+        Microsoft.UI.Dispatching.DispatcherQueueTimer wait = null;
+        void ShowFrameAt(Windows.Foundation.Point p)
+        {
+            if (frames == null) return;
+            bool inside = p.X >= 0 && p.Y >= 0 && p.X < CardThumbWidth && p.Y < CardThumbHeight;
+            if (!inside) { preview.Opacity = 0; spot.Opacity = 0; return; }
+            double at = Math.Clamp(p.X / CardThumbWidth, 0, 0.9999);
+            preview.Source = frames[(int)(at * frames.Length)];
+            spot.Width = CardThumbWidth * at;
+            preview.Opacity = 1;
+            spot.Opacity = 1;
+        }
+        async void LoadFrames(int id)
+        {
+            if (_tools == null || item.DurationSeconds <= 0) return;
+            var files = await CardPreview.GetAsync(_tools.Ffmpeg, item.Path, item.DurationSeconds);
+            if (files == null || id != hoverId || !over) return;
+            frames = files.Select(f => new BitmapImage { DecodePixelWidth = CardPreview.FrameWidth, UriSource = new Uri(f) }).ToArray();
+            if (last.HasValue) ShowFrameAt(last.Value);
+        }
+        // The play button grows a little more (to 112%) while the mouse is right over it
+        bool overCircle = false;
+        System.Numerics.Vector3 CircleSize() => overCircle ? new System.Numerics.Vector3(1.12f, 1.12f, 1) : System.Numerics.Vector3.One;
+        playCircle.IsHitTestVisible = true;
+        playCircle.PointerEntered += (_, _) => { overCircle = true; if (over) playCircle.Scale = CircleSize(); };
+        playCircle.PointerExited += (_, _) => { overCircle = false; if (over) playCircle.Scale = CircleSize(); };
+        void Hover(bool isOver)
+        {
+            over = isOver;
+            if (!isOver) overCircle = false;
+            playCircle.Opacity = isOver ? 1 : 0;
+            playCircle.Scale = isOver ? CircleSize() : new System.Numerics.Vector3(0.8f, 0.8f, 1);
+            int id = ++hoverId;
+            wait?.Stop();
+            if (!isOver)
+            {
+                card.Scale = System.Numerics.Vector3.One;
+                preview.Opacity = 0;
+                spot.Opacity = 0;
+                last = null;
+                return;
+            }
+            if (!_settings.HoverPreview) return;
+            if (frames != null) return;
+            wait ??= DispatcherQueue.CreateTimer();
+            wait.Interval = TimeSpan.FromMilliseconds(350);
+            wait.IsRepeating = false;
+            wait.Tick += Tick;
+            void Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer t, object _) { t.Tick -= Tick; if (id == hoverId && over) LoadFrames(id); }
+            wait.Start();
+        }
+        card.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, e) =>
+        {
+            if (!over || !_settings.HoverPreview) return;
+            var p = e.GetCurrentPoint(thumbHost).Position;
+            last = p;
+            ShowFrameAt(p);
+        }), true);
+        void Press(bool down)
+        {
+            card.Scale = down ? new System.Numerics.Vector3(0.95f, 0.95f, 1) : System.Numerics.Vector3.One;
+            playCircle.Scale = down ? new System.Numerics.Vector3(0.9f, 0.9f, 1) : CircleSize();
+        }
+        card.PointerEntered += (_, _) => Hover(true);
+        card.PointerExited += (_, _) => Hover(false);
+        card.PointerCanceled += (_, _) => Hover(false);
+        card.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => Press(true)), true);
+        card.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => Press(false)), true);
+        card.PointerCaptureLost += (_, _) => card.Scale = System.Numerics.Vector3.One;
         card.Loaded += (_, _) =>
         {
             item.PropertyChanged -= changed;
@@ -359,9 +652,11 @@ public sealed partial class MainWindow
             if (!item.ThumbnailRequested) { item.ThumbnailRequested = true; _ = LoadThumbnailAsync(item); }
         };
         card.Unloaded += (_, _) => item.PropertyChanged -= changed;
+        // No hover text on cards (Thomas, 2026-11-18): the name is already on the card
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, item.Title);
-        ToolTipService.SetToolTip(card, item.Path);
-        card.Click += (_, _) => OpenFile(item.Path, poster: item.Thumbnail);
+        AddCardEdge(card);
+        card.Tag = CardMark;
+        card.Click += (_, _) => OpenFrom(thumbHost, () => OpenFile(item.Path, poster: item.Thumbnail));
         card.ContextFlyout = CardMenu(() => item);
         return card;
     }
@@ -369,6 +664,7 @@ public sealed partial class MainWindow
     private MenuFlyout CardMenu(Func<RecentVideo> item)
     {
         var menu = new MenuFlyout();
+        LightPopup(menu);
         var play = new MenuFlyoutItem { Text = "Play", Icon = new FontIcon { Glyph = "" } };
         play.Click += (_, _) => { var v = item(); if (v != null) OpenFile(v.Path, poster: v.Thumbnail); };
         var reveal = new MenuFlyoutItem { Text = "Show in File Explorer", Icon = new FontIcon { Glyph = "" } };

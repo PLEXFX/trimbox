@@ -37,6 +37,8 @@ public sealed class Settings
     public string PlayMode { get; set; }
     /// <summary>Back from the player keeps the video playing in the bottom player; off pauses it there.</summary>
     public bool KeepPlayingInBar { get; set; } = true;
+    /// <summary>Moving the mouse across a video card flips through a few of its frames.</summary>
+    public bool HoverPreview { get; set; } = true;
     public float DefaultSpeed { get; set; } = 1f;
     /// <summary>Where each video was left, in milliseconds, newest last.</summary>
     public Dictionary<string, long> Positions { get; set; } = new(StringComparer.OrdinalIgnoreCase);

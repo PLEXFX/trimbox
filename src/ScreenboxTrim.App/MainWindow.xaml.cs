@@ -99,9 +99,14 @@ public sealed partial class MainWindow : Window
         WireEditor();
         WireHome();
         WireMini();
+        WireReveal();
+        WirePolish();
+        WirePages();
+        WireMediaControls();
 
         Closed += OnClosed;
-        Root.SizeChanged += (_, _) => { UpdateCompactLabels(); UpdateTitleInsets(); };
+        // Buttons the narrower window drops or brings back slide the others into place (MainWindow.Pages.cs)
+        Root.SizeChanged += (_, _) => { SlideRearranged(UpdateCompactLabels); UpdateTitleInsets(); };
         ControlsOverlay.SizeChanged += (_, _) => PlaceToast();
 
         string startupFile = Environment.GetEnvironmentVariable("SCREENBOXTRIM_OPEN") ?? App.StartupFile;
@@ -190,6 +195,7 @@ public sealed partial class MainWindow : Window
         }
         catch { }
         _saveCts?.Cancel();
+        CloseMediaControls();
         _tick.Stop();
         _seekTimer?.Stop();
         HookFrames(false);
@@ -217,6 +223,8 @@ public sealed partial class MainWindow : Window
         _lib.Log += (_, message) =>
         {
             if (message.Level is LogLevel.Warning or LogLevel.Error) App.Event("vlc." + message.Level, message.Module + ": " + message.Message);
+            // The graphics card's decoder broke and the picture is stuck (MainWindow.Recover.cs)
+            if (message.Level == LogLevel.Error && IsDecoderBroken(message.Module, message.Message)) DispatchPlayback(() => RecoverFrozenVideo(message.Message));
             // The player says when the picture for a jump has been decoded: the next jump waits for this (MainWindow.Seek.cs)
             else if (message.Level == LogLevel.Debug && message.Message is "Received first picture" or "end of video preroll") OnFirstPicture();
             _vlcTrace?.Enqueue($"{Stopwatch.GetTimestamp()}|{message.Level}|{message.Module}|{message.Message}");
@@ -287,6 +295,7 @@ public sealed partial class MainWindow : Window
             RunBackTestOnce();
             RunScrubTestOnce();
             RunSnapTestOnce();
+            RunRecoverTestOnce();
             App.Event("player.playing", $"generation={_openGeneration}; totalOpenMs={_openWatch?.ElapsedMilliseconds}");
         }
         HideOpening();
@@ -301,15 +310,13 @@ public sealed partial class MainWindow : Window
     {
         OpeningRing.IsActive = false;
         OpeningRing.Visibility = Visibility.Collapsed;
-        Poster.Visibility = Visibility.Collapsed;
-        Poster.Source = null;
+        FadeOutPoster();
     }
 
     /// <summary>The thumbnail covers the player from the click until the first frame. Uses the card's picture when there is one.</summary>
     private async void ShowPoster(string path, Microsoft.UI.Xaml.Media.ImageSource poster, int generation)
     {
-        Poster.Source = poster;
-        Poster.Visibility = Visibility.Visible;
+        ShowPosterNow(poster);
         if (poster != null) return;
         try
         {
@@ -378,6 +385,7 @@ public sealed partial class MainWindow : Window
         var openCts = _openCts = new CancellationTokenSource();
         int generation = ++_openGeneration;
         _path = path;
+        RefreshPlayingSong();
         _info = null;
         // A save replaces the file under the same name, so cut points are always found again for each open
         _keyPreloadCts?.Cancel();
@@ -416,6 +424,9 @@ public sealed partial class MainWindow : Window
         _ = UpdateNeighbourButtonsAsync(path, generation);
         ShowControls();
         _ = ProbeAsync(path, generation, openCts.Token);
+        UpdateMediaStatus();
+        UpdateMediaNeighbours();
+        _ = ShowMediaInfoAsync(path, generation);
         OfferDeleteOriginal(path);
         App.Trace("opened " + path);
     }
@@ -475,6 +486,7 @@ public sealed partial class MainWindow : Window
         NextButton.IsEnabled = !_editing && NeighbourPath(1) != null;
         MiniPreviousButton.IsEnabled = NeighbourPath(-1) != null;
         MiniNextButton.IsEnabled = NeighbourPath(1) != null;
+        UpdateMediaNeighbours();
     }
 
     private async Task StartPlaybackAsync(string path, long startMs, bool autoplay, int generation, CancellationToken ct)
@@ -489,11 +501,13 @@ public sealed partial class MainWindow : Window
             _startOnPlayingMs = startMs; _autoplayOnPlaying = autoplay;
             _opening = true;
             var watch = Stopwatch.StartNew();
-            App.Event("player.open.start", "generation=" + generation);
+            bool software = _softwareDecode.Contains(path);
+            App.Event("player.open.start", $"generation={generation}; processorDecode={software}");
             bool ok = await Task.Run(() =>
             {
                 ct.ThrowIfCancellationRequested();
                 using var media = new Media(_lib, path, FromType.FromPath);
+                if (software) media.AddOption(":avcodec-hw=none");
                 return _mp.Play(media);
             }, ct);
             App.Event("player.open.returned", $"generation={generation}; elapsedMs={watch.ElapsedMilliseconds}; success={ok}");
@@ -549,7 +563,7 @@ public sealed partial class MainWindow : Window
     private void WireControls()
     {
         OpenFilesButton.Click += async (_, _) => await PickAsync();
-        OpenFolderItem.Click += async (_, _) => await PickFolderAsync();
+        OpenFolderButton.Click += async (_, _) => await PickFolderAsync();
         PlayButton.Click += (_, _) => TogglePlay();
         PreviousButton.Click += (_, _) => OpenNeighbour(-1);
         NextButton.Click += (_, _) => OpenNeighbour(1);
@@ -626,9 +640,12 @@ public sealed partial class MainWindow : Window
     {
         // A drag pauses the video underneath; the button keeps showing what it will do when the drag ends
         bool playing = _scrubActive ? _scrubResume : _mp != null && _mp.IsPlaying;
+        string before = PlayIcon.Glyph;
         PlayIcon.Glyph = playing ? "" : "";
         ToolTipService.SetToolTip(PlayButton, playing ? "Pause (Space)" : "Play (Space)");
         MiniPlayIcon.Glyph = PlayIcon.Glyph;
+        if (PlayIcon.Glyph != before) { PopIcon(PlayIcon); PopIcon(MiniPlayIcon); }
+        UpdateMediaStatus();
     }
 
     // Jumping around the video (SeekToSeconds, dragging, the clock) lives in MainWindow.Seek.cs
@@ -691,6 +708,7 @@ public sealed partial class MainWindow : Window
         if (_scrubActive) return;
         double sec = Math.Max(0, ClockAt(now) / 1000.0);
         _currentSec = sec;
+        UpdateMediaTimeline(throttled: true);
         if (_mini) { UpdateMiniProgress(); return; }
         SeekBar.Time = sec;
         UpdateTimeText();
@@ -761,6 +779,27 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(FullscreenButton, IsFullscreen ? "Exit full screen (Esc)" : "Full screen (F)");
         TitleOverlay.Visibility = IsFullscreen ? Visibility.Collapsed : Visibility.Visible;
         ShowControls();
+        SlideAfterFullscreen(IsFullscreen);
+    }
+
+    /// <summary>
+    /// After Screenbox's full screen motion (PlayerPage.xaml reposition animations): entering, the play bar rises 96 px
+    /// into place; leaving, it rises 40 px and the title bar comes down 12 px. 300 ms cubic ease-out, fading in.
+    /// </summary>
+    private void SlideAfterFullscreen(bool entered)
+    {
+        if (!_uiSettings.AnimationsEnabled || _mini) return;
+        if (ControlsOverlay.RenderTransform is not Microsoft.UI.Xaml.Media.TranslateTransform bar) ControlsOverlay.RenderTransform = bar = new Microsoft.UI.Xaml.Media.TranslateTransform();
+        var tweens = new List<Motion.Tween>
+        {
+            new(bar, "Y", entered ? 96 : 40, 0, 300, Motion.Curve.CubicOut),
+        };
+        if (!entered)
+        {
+            if (TitleOverlay.RenderTransform is not Microsoft.UI.Xaml.Media.TranslateTransform title) TitleOverlay.RenderTransform = title = new Microsoft.UI.Xaml.Media.TranslateTransform();
+            tweens.Add(new(title, "Y", -12, 0, 300, Motion.Curve.CubicOut));
+        }
+        _ = Motion.Run(null, tweens.ToArray());
     }
 
     // ---------- controls that fade when idle ----------
@@ -771,10 +810,18 @@ public sealed partial class MainWindow : Window
     private void ShowControls()
     {
         if (_path == null) return;
+        SetControlsFade(167);
         ControlsOverlay.Opacity = _saving ? 0.5 : 1;
         ControlsOverlay.IsHitTestVisible = !_saving;
         TitleOverlay.Opacity = 1;
         RestartIdle();
+    }
+
+    /// <summary>Screenbox's timing: the controls come back in 167 ms and fade away over 300 ms.</summary>
+    private void SetControlsFade(int ms)
+    {
+        foreach (var element in new UIElement[] { ControlsOverlay, TitleOverlay })
+            if (element.OpacityTransition is ScalarTransition fade && fade.Duration.TotalMilliseconds != ms) fade.Duration = TimeSpan.FromMilliseconds(ms);
     }
 
     private void RestartIdle()
@@ -786,6 +833,7 @@ public sealed partial class MainWindow : Window
     private void HideControlsIfIdle()
     {
         if (KeepControlsVisible) return;
+        SetControlsFade(300);
         ControlsOverlay.Opacity = 0;
         ControlsOverlay.IsHitTestVisible = false;
         TitleOverlay.Opacity = 0;
@@ -990,6 +1038,7 @@ public sealed partial class MainWindow : Window
         if (_path == null || _mini)
         {
             if (key == VirtualKey.O && ctrl) { _ = PickAsync(); e.Handled = true; }
+            else if (key == VirtualKey.F && ctrl) { FocusSearch(); e.Handled = true; }
             return;
         }
 
@@ -1016,6 +1065,8 @@ public sealed partial class MainWindow : Window
             case VirtualKey.Subtract:
                 SetVolume((int)VolumeSlider.Value - 5); ShowOsd("Volume " + (int)VolumeSlider.Value + "%"); break;
             case VirtualKey.M: ToggleMute(); break;
+            // Search lives on the pages: the player goes down to the bottom card first
+            case VirtualKey.F when ctrl: _ = SearchFromPlayerAsync(); break;
             case VirtualKey.F:
             case VirtualKey.F11: ToggleFullscreen(); break;
             case VirtualKey.Escape:
@@ -1116,6 +1167,7 @@ public sealed partial class MainWindow : Window
     {
         menu.Opened += (_, _) => _menusOpen++;
         menu.Closed += (_, _) => { _menusOpen = Math.Max(0, _menusOpen - 1); RestartIdle(); };
+        LightPopup(menu);
     }
 
     /// <summary>The 3-dot menu (and right click on the video). Only what has no button of its own.</summary>

@@ -77,6 +77,11 @@ public sealed class Timeline : UserControl
     // How far the look of the playhead and of each handle is between resting (0), pointer over it (1) and being dragged (2)
     private sealed class StateAnim { public double Value, From, To; public long Start; public bool Animating; }
     private readonly StateAnim _headState = new(), _startState = new(), _endState = new();
+    /// <summary>The seek bar's round dot: 0 hidden, 1 shown while the mouse is over the bar (it grows in from 60%).</summary>
+    private readonly StateAnim _dotState = new();
+    private int _dragMoves;
+    private double _dragWorkMs, _dragMaxWorkMs, _dragMaxGapMs;
+    private long _dragLastMove;
 
     private static readonly InputCursor GrabCursor = InputSystemCursor.Create(InputSystemCursorShape.Hand);
     private static readonly InputCursor EdgeCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);
@@ -91,6 +96,12 @@ public sealed class Timeline : UserControl
     private bool _settling;
     private double _settleFromX;
     private long _settleStart;
+    // While a section edge is dragged or settling, the playhead rides on the handle (it used to step one keyframe at a
+    // time behind it). Getting on and off the handle glides (HeadCatchMs) instead of jumping.
+    private bool _headRiding, _headCatch;
+    private double _headFromX;
+    private long _headStart;
+    private const double HeadCatchMs = 120;
     // The selection outline slides to a newly selected piece
     private int _frameIndex = -1;
     private bool _frameAnimating;
@@ -179,7 +190,7 @@ public sealed class Timeline : UserControl
         // Controls remain attached throughout a gesture. Only the non-interactive piece layer changes.
         _normalTrack = new Rectangle { Height = 4, RadiusX = 2, RadiusY = 2, Fill = _track };
         _played = new Rectangle { Height = 4, RadiusX = 2, RadiusY = 2, Fill = _accent };
-        _thumb = new Ellipse { Width = 14, Height = 14, Fill = _accent, Stroke = _white, StrokeThickness = 2, RenderTransform = _thumbScale };
+        _thumb = new Ellipse { Width = 14, Height = 14, Fill = _accent, Stroke = _white, StrokeThickness = 2, RenderTransform = _thumbScale, Opacity = 0 };
         // The playhead is one group placed at its time: the line, and a grip on top that sits just above the strip
         _playLine = new Rectangle { Width = 2, Height = EditBar, RadiusX = 1, RadiusY = 1, Fill = _headBrush, RenderTransform = _lineScale };
         _playGrip = new Rectangle { Width = GripWidth, Height = GripHeight, RadiusX = 3, RadiusY = 3, Fill = _headBrush, RenderTransform = _gripScale };
@@ -464,9 +475,10 @@ public sealed class Timeline : UserControl
         bool glided = _gliding;
         if (glided) _dragVisX = GlideX(now);
         if (_settling || _frameAnimating || glided) Refresh();
+        else if (_headCatch) UpdateCursorShapes();
         StepStates(now);
         StepLabelFades(now);
-        if (_settling || _frameAnimating || _gliding || _labelsFading || _headState.Animating || _startState.Animating || _endState.Animating) return;
+        if (_settling || _frameAnimating || _gliding || _headCatch || _labelsFading || _headState.Animating || _startState.Animating || _endState.Animating) return;
         CompositionTarget.Rendering -= OnRendering;
         _rendering = false;
     }
@@ -514,7 +526,7 @@ public sealed class Timeline : UserControl
     private void StepStates(long now)
     {
         bool any = false;
-        foreach (var s in new[] { _headState, _startState, _endState })
+        foreach (var s in new[] { _headState, _startState, _endState, _dotState })
         {
             if (!s.Animating) continue;
             double p = Stopwatch.GetElapsedTime(s.Start, now).TotalMilliseconds / StateMs;
@@ -530,7 +542,9 @@ public sealed class Timeline : UserControl
         double over = Math.Min(_headState.Value, 1), held = Math.Max(_headState.Value - 1, 0);
         _gripScale.ScaleX = _gripScale.ScaleY = 1 + 0.2 * over + 0.1 * held;
         _lineScale.ScaleX = 1 + 0.5 * held;
-        _thumbScale.ScaleX = _thumbScale.ScaleY = 1 + 0.15 * held;
+        double dot = Math.Clamp(_dotState.Value, 0, 1);
+        _thumbScale.ScaleX = _thumbScale.ScaleY = (0.6 + 0.4 * dot) * (1 + 0.15 * held);
+        if (_thumb != null) _thumb.Opacity = dot;
         // The playhead turns to the accent colour while it is held
         var from = Color.FromArgb(255, 245, 245, 245); var to = _accent.Color;
         _headBrush.Color = Color.FromArgb(255, Mix(from.R, to.R, held), Mix(from.G, to.G, held), Mix(from.B, to.B, held));
@@ -561,6 +575,25 @@ public sealed class Timeline : UserControl
     {
         if (_played == null || _thumb == null) return;
         double x = XOf(_scrubbing ? _scrubTime : _time);
+        bool riding = _editing && !_scrubbing && !double.IsNaN(_dragSnap) && (_dragPiece >= 0 || _settling);
+        if (riding) x = _dragVisX;
+        if (riding != _headRiding)
+        {
+            // Getting on or off the handle: glide from where the playhead is drawn now
+            _headRiding = riding;
+            if (AnimationsEnabled && !double.IsNaN(_shownX) && Math.Abs(x - _shownX) > 0.5)
+            {
+                _headCatch = true; _headFromX = _shownX; _headStart = Stopwatch.GetTimestamp();
+                StartRendering();
+            }
+        }
+        if (_scrubbing) _headCatch = false;
+        if (_headCatch)
+        {
+            double p = Stopwatch.GetElapsedTime(_headStart).TotalMilliseconds / HeadCatchMs;
+            if (p >= 1) _headCatch = false;
+            else x = _headFromX + (x - _headFromX) * Motion.EaseOut(p);
+        }
         if (double.IsNaN(_shownX) || Math.Abs(x - _shownX) >= 0.05)
         {
             _shownX = x;
@@ -568,8 +601,7 @@ public sealed class Timeline : UserControl
             Canvas.SetLeft(_thumb, x - 7);
             Canvas.SetLeft(_playhead, x);
         }
-        double opacity = _hover || _scrubbing ? 1 : 0;
-        if (_thumb.Opacity != opacity) _thumb.Opacity = opacity;
+        SetState(_dotState, _hover || _scrubbing ? 1 : 0);
     }
 
     private int EdgeAt(double x)
@@ -614,9 +646,12 @@ public sealed class Timeline : UserControl
             _grabOffset = x - XOf(edgeTime);
             _dragSnap = edgeTime; _dragVisX = _dragDesiredX = XOf(edgeTime);
             App.Event("edit.drag.start", $"section={_dragPiece}; start={_dragStart}; pieces={_plan.PieceCount}; snap={SnapEnabled}");
+            _dragMoves = 0; _dragWorkMs = _dragMaxWorkMs = _dragMaxGapMs = 0; _dragLastMove = 0;
             _plan.BeginGesture();
             BeginSnap(edgeTime);
             DragStarted?.Invoke();
+            // The playhead glides onto the handle now, so the picture goes there too (release lands there anyway)
+            DragMoved?.Invoke(edgeTime, true);
         }
         else if (grab)
         {
@@ -647,7 +682,16 @@ public sealed class Timeline : UserControl
         var position = e.GetCurrentPoint(_canvas).Position;
         double x = position.X;
         _hover = true;
-        if (_dragPiece >= 0) MoveEdge(x);
+        if (_dragPiece >= 0)
+        {
+            // Timing for the log at drag end: how long each move takes, and the longest gap between moves
+            long start = Stopwatch.GetTimestamp();
+            if (_dragLastMove != 0) _dragMaxGapMs = Math.Max(_dragMaxGapMs, Stopwatch.GetElapsedTime(_dragLastMove, start).TotalMilliseconds);
+            MoveEdge(x);
+            double ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            _dragMoves++; _dragWorkMs += ms; _dragMaxWorkMs = Math.Max(_dragMaxWorkMs, ms);
+            _dragLastMove = Stopwatch.GetTimestamp();
+        }
         else if (_scrubbing)
         {
             // The playhead is placed straight from the pointer, with nothing in between
@@ -744,8 +788,9 @@ public sealed class Timeline : UserControl
     {
         double x = pointerX - _grabOffset;
         int hold = -1;
-        double asked = TimeAt(x);
-        if (SnapEnabled && _targetX.Count > 0)
+        double asked = pointerX <= 0 ? 0 : pointerX >= Width_ ? _length : TimeAt(x);
+        bool atEndpoint = asked == 0 || asked == _length;
+        if (!atEndpoint && SnapEnabled && _targetX.Count > 0)
         {
             hold = SnapPicker.Pick(x, _targetX, _snapIndex);
             if (hold >= 0) asked = _targetTime[hold];
@@ -760,7 +805,12 @@ public sealed class Timeline : UserControl
         double t = result.Value.Time, keyX = XOf(t);
         double drawX = keyX;
         bool inNotch = false;
-        if (hold >= 0)
+        if (atEndpoint && (t == 0 || t == _length))
+        {
+            // Keep the handle on the track even when the pointer leaves the canvas.
+            drawX = keyX;
+        }
+        else if (hold >= 0)
         {
             // Held on its target: the playhead's spot is drawn exactly, every other target sits on its keyframe
             drawX = _targetKind[hold] == SnapKind.Playhead ? _targetX[hold] : keyX;
@@ -812,7 +862,7 @@ public sealed class Timeline : UserControl
         if (_dragPiece >= 0)
         {
             int original = _dragPiece; _dragPiece = -1;
-            App.Event("edit.drag.end", $"commit={commit}; originalSection={original}; start={_dragStart}; pieces={_plan.PieceCount}; heldTarget={_snapIndex}");
+            App.Event("edit.drag.end", $"commit={commit}; originalSection={original}; start={_dragStart}; pieces={_plan.PieceCount}; heldTarget={_snapIndex}; moves={_dragMoves}; avgMoveMs={(_dragMoves > 0 ? _dragWorkMs / _dragMoves : 0):0.00}; maxMoveMs={_dragMaxWorkMs:0.0}; maxGapMs={_dragMaxGapMs:0.0}");
             SetNotch(false, 0);
             _gliding = false;
             EndSnap();
@@ -871,7 +921,8 @@ public sealed class Timeline : UserControl
             foreach (var (name, x) in steps(XOf(_time), XOf(edge)))
             {
                 MoveEdge(x);
-                log.Add($"  {name}: held={_snapIndex}; cut={_dragSnap:0.0}; drawn={_dragVisX:0.0}; asked={x:0.0}");
+                // The playhead rides on the handle (it glides on over the first 120 ms, so "head" can trail at first)
+                log.Add($"  {name}: held={_snapIndex}; cut={_dragSnap:0.0}; drawn={_dragVisX:0.0}; asked={x:0.0}; riding={_headRiding}; catching={_headCatch}; head={_shownX:0.0}");
             }
             EndDrag(true);
             log.Add($"  released: settling={_settling}; ghost={_ghost.Opacity}; cuts={string.Join(",", _plan.Cuts.Select(c => c.ToString("0.#")))}");

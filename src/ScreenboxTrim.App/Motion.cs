@@ -73,7 +73,15 @@ public static class Motion
     /// <summary>Plays the animations and returns when they finish. The storyboard is stopped at the end, falling back to local (final) values.</summary>
     public static Task Play(params Microsoft.UI.Xaml.Media.Animation.Timeline[] animations) => PlayThen(null, animations);
 
-    public enum Curve { EaseOut, EaseIn, Linear }
+    /// <summary>Cubic ease-out (0.33, 1, 0.68, 1): the Community Toolkit's default EaseOut, which Screenbox's page and menu motion uses.</summary>
+    public static DoubleAnimationUsingKeyFrames CubicOut(DependencyObject target, string property, double from, double to, int ms, int delayMs = 0)
+    {
+        var a = Anim(target, property, from, to, ms, delayMs);
+        ((SplineDoubleKeyFrame)a.KeyFrames[^1]).KeySpline = new KeySpline { ControlPoint1 = new Point(0.33, 1), ControlPoint2 = new Point(0.68, 1) };
+        return a;
+    }
+
+    public enum Curve { EaseOut, EaseIn, Linear, CubicOut }
 
     /// <summary>One value moving from one number to another.</summary>
     public sealed record Tween(DependencyObject Target, string Property, double From, double To, int Ms, Curve Curve = Curve.EaseOut, int DelayMs = 0);
@@ -92,6 +100,7 @@ public static class Motion
         {
             Curve.EaseIn => EaseIn(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
             Curve.Linear => Linear(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
+            Curve.CubicOut => CubicOut(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
             _ => Anim(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
         })).ToArray();
         return PlayThen(() =>
@@ -114,6 +123,35 @@ public static class Motion
             default: throw new ArgumentException($"Motion.Set does not know {target?.GetType().Name}.{property}");
         }
     }
+
+    /// <summary>
+    /// Moves something frame by frame for properties a storyboard cannot animate smoothly (a width, a height, an
+    /// angle). <paramref name="step"/> gets the eased progress (0 to 1) every frame; <paramref name="done"/> runs once
+    /// at the end, or when <paramref name="stillWanted"/> says a newer motion took over (then step is not called again).
+    /// </summary>
+    public static void Drive(int ms, Action<double> step, Action done = null, Func<bool> stillWanted = null, Curve curve = Curve.CubicOut)
+    {
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        step(0);
+        EventHandler<object> tick = null;
+        tick = (_, _) =>
+        {
+            if (stillWanted != null && !stillWanted()) { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= tick; return; }
+            double p = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds / ms;
+            if (p >= 1)
+            {
+                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= tick;
+                try { step(1); done?.Invoke(); } catch (Exception ex) { App.Log("motion drive", ex); }
+                return;
+            }
+            try { step(curve == Curve.Linear ? p : curve == Curve.EaseOut ? EaseOut(p) : CubicOutAt(p)); }
+            catch (Exception ex) { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= tick; App.Log("motion drive", ex); }
+        };
+        Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += tick;
+    }
+
+    /// <summary>Cubic ease-out by formula, 1 - (1 - p)^3 (the same shape as CubicOut's spline).</summary>
+    public static double CubicOutAt(double p) { p = Math.Clamp(p, 0, 1); double q = 1 - p; return 1 - q * q * q; }
 
     /// <summary>Like Play, but runs <paramref name="finish"/> just before the storyboard stops, in the same frame,
     /// so a layout change can take over from the animation's last frame without a visible jump.</summary>

@@ -188,6 +188,31 @@ if (diagnosticsOnly) return failures;
     Check("dragging outer handle back restores full range", plan.PieceCount == 1 && plan.IsUnchanged);
 }
 
+// File endpoints are valid even when the first and last keyframes sit inside the clip.
+foreach (bool start in new[] { true, false })
+{
+    var plan = new CutPlan(60);
+    plan.SetKeyframes(new double[] { 2, 10, 20, 40, 50, 58 });
+    double endpoint = start ? 0 : 60;
+    plan.BeginGesture();
+    plan.MovePieceEdgeLive(0, start, start ? 10 : 50);
+    var back = plan.MovePieceEdgeLive(0, start, endpoint);
+    plan.EndGesture();
+    Check("outer handle reaches the file endpoint during the same gesture: " + start,
+        back?.Time == endpoint && plan.PieceCount == 1 && plan.IsUnchanged);
+
+    plan.BeginGesture();
+    var inward = plan.MovePieceEdgeLive(0, start, start ? 10 : 50);
+    plan.EndGesture();
+    plan.BeginGesture();
+    back = plan.MovePieceEdgeLive(inward!.Value.Index, start, endpoint);
+    plan.EndGesture();
+    Check("outer handle restores an already-trimmed end: " + start,
+        back?.Time == endpoint && plan.KeptRanges().SequenceEqual(new[] { new Piece(0, 60) }));
+    plan.Undo();
+    Check("endpoint restoration is undoable: " + start, plan.PieceCount == 2);
+}
+
 // Rendering must hold a single snapshot while an outer drag adds/removes a piece.
 {
     foreach (bool start in new[] { true, false })

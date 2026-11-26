@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-beta - 2026-11-25
+
+- Added Home, folder cards for video and music libraries, and search across both libraries.
+- Added a mini-player, Windows media controls, volume by mouse wheel, and optional video previews on hover.
+- Matched the edge and entrance effects across Settings, navigation, and library pages. Playback icons brighten on hover, and Compress uses the same popup styling as More.
+- Fixed Trim handles stopping at the first or last keyframe when dragged to a file endpoint. Cuts inside the clip still snap to keyframes.
+- Saving now makes a copy by default and checks Recycle Bin availability before replacing an original.
+
 ## 0.0.1 - 2026-11-13
 
 First version.

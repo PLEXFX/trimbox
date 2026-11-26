@@ -238,10 +238,14 @@ public sealed class CutPlan
         if (limits == null) return null;
         var original = _pending!;
         (double lo, double hi) = limits.Value;
-        double t = SnapToKeyframe(Math.Clamp(time, lo, hi));
         bool outer = start ? index == 0 : index == original.Cuts.Length;
-        if (t <= lo + Epsilon && !(outer && start)) return null;
-        if (t >= hi - Epsilon && !(outer && !start)) return null;
+        bool canRestoreStart = start && (outer || (index == 1 && original.Keeps[index] && !original.Keeps[0]));
+        bool canRestoreEnd = !start && (outer || (index == original.Cuts.Length - 1 && original.Keeps[index] && !original.Keeps[^1]));
+        bool restoreStart = canRestoreStart && time <= Epsilon;
+        bool restoreEnd = canRestoreEnd && time >= Duration - Epsilon;
+        double t = restoreStart ? 0 : restoreEnd ? Duration : SnapToKeyframe(Math.Clamp(time, lo, hi));
+        if (t <= lo + Epsilon && !(outer && start) && !restoreStart) return null;
+        if (t >= hi - Epsilon && !(outer && !start) && !restoreEnd) return null;
         var cuts = original.Cuts.ToList();
         var keeps = original.Keeps.ToList();
         int selected = index;
@@ -254,6 +258,17 @@ public sealed class CutPlan
         {
             if (t < Duration - Epsilon) { cuts.Add(t); keeps.Add(!keeps[^1]); }
             else t = Duration;
+        }
+        else if (restoreStart)
+        {
+            cuts.RemoveAt(0);
+            keeps.RemoveAt(0);
+            selected--;
+        }
+        else if (restoreEnd)
+        {
+            cuts.RemoveAt(cuts.Count - 1);
+            keeps.RemoveAt(keeps.Count - 1);
         }
         else cuts[start ? index - 1 : index] = t;
         if (!_cuts.SequenceEqual(cuts) || !_keeps.SequenceEqual(keeps))
