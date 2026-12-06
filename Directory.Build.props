@@ -1,7 +1,12 @@
 <Project>
   <!-- Builds record "/trimbox/..." instead of the folder they were built in, so program files, crash reports and
-       stack traces never carry the builder's Windows user name or folders. -->
+       stack traces never carry the builder's Windows user name or folders. Source Link is off because its map
+       lists the real build folder; the public repo is the source. -->
   <PropertyGroup>
     <PathMap>$(MSBuildThisFileDirectory)=/trimbox/</PathMap>
+    <EnableSourceLink>false</EnableSourceLink>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <!-- Sentry's source generator copies every build setting into the app, including the project folder -->
+    <SentryDisableSourceGenerator>true</SentryDisableSourceGenerator>
   </PropertyGroup>
 </Project>

@@ -1,0 +1,5 @@
+<Project>
+  <!-- The Sentry package writes the project's full folder (with the Windows user name) into the app as
+       "Sentry.ProjectDirectory". Trimbox does not need it, so this empty target replaces Sentry's. -->
+  <Target Name="WriteSentryAttributes" />
+</Project>

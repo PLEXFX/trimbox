@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-beta.5 - 2026-12-05
+## 0.2.0-beta1 - 2026-12-05
 
 - The app is now called Trimbox. Settings and logs move to the new folder automatically.
 - Save cut and compress in one step from the Save button.
@@ -10,7 +10,7 @@
 - Notices sit just above whatever is at the bottom of the window and move smoothly when it changes.
 - Sharper taskbar icon.
 - Optional crash reports, off unless you turn them on. See PRIVACY.md.
-- Updates download only what changed when you are one version behind.
+- Updates download in the background and install when you close the app. Later updates download only what changed.
 
 ## 0.1.0-beta.4 - 2026-11-27
 

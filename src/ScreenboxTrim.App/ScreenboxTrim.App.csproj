@@ -18,7 +18,7 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>0.1.0-beta.5</Version>
+    <Version>0.2.0-beta1</Version>
     <Product>Trimbox</Product>
     <AssemblyTitle>Trimbox</AssemblyTitle>
     <Description>Trimbox video player</Description>
