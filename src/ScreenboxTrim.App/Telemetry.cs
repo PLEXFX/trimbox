@@ -65,7 +65,7 @@ public static class Telemetry
     {
         if (!_on || !_started || ex == null) return;
         if (fatal) ex.SetSentryMechanism("UnhandledException", handled: false);
-        SentrySdk.CaptureException(ex, scope => scope.SetTag("where", Scrub(where)));
+        SentrySdk.CaptureException(ex); // Stack and type are useful; free-form error context may contain local names.
         if (fatal) Flush();
     }
 
@@ -88,9 +88,9 @@ public static class Telemetry
     {
         e.ServerName = null;
         e.User = new SentryUser();
-        if (e.Message != null) e.Message = new SentryMessage { Formatted = Scrub(e.Message.Formatted ?? e.Message.Message) };
+        if (e.Message != null) e.Message = new SentryMessage { Formatted = SentryTest ? "Trimbox test report" : "Trimbox error" };
         if (e.SentryExceptions != null)
-            foreach (var x in e.SentryExceptions) { x.Value = Scrub(x.Value); CleanFrames(x.Stacktrace); }
+            foreach (var x in e.SentryExceptions) { x.Value = null; CleanFrames(x.Stacktrace); }
         if (e.SentryThreads != null)
             foreach (var t in e.SentryThreads) CleanFrames(t.Stacktrace);
         // The loaded files' full paths would show where Trimbox is installed, which includes the Windows user name

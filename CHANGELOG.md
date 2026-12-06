@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.9-beta1 (2026-12-06)
+
+- Trimbox briefly shows “New update available” the first time it finds that version in a session.
+- The Updates card shows download and verification progress and explains when an unfinished trim or save blocks a restart.
+- Restart installs the already verified update without showing a separate installer window.
+- Opt-in crash reports no longer include raw error text that could contain a local file name.
+
 ## 0.2.3-beta2 - 2026-12-06
 
 - Videos with embedded chapters now show small marks on the playback seek bar. Hover over a mark to see its chapter name.

@@ -1004,7 +1004,7 @@ public sealed partial class MainWindow : Window
 
     private Func<Task> _toastAction;
 
-    private void ShowToast(string text, string actionLabel = null, Func<Task> action = null, int seconds = 4, string glyph = null)
+    private void ShowToast(string text, string actionLabel = null, Func<Task> action = null, double seconds = 4, string glyph = null)
     {
         ToastText.Text = text;
         _toastAction = action;

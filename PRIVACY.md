@@ -11,7 +11,7 @@ When on, Trimbox sends to [Sentry](https://sentry.io):
 - **Crash reports:** what went wrong and where in Trimbox's code, the Trimbox version and the Windows version.
 - **Sessions:** that the app was opened and whether that run ended normally or crashed, with an anonymous id for this install. This shows how many people use each version and how often it crashes. Nothing about what you watched or did is included.
 
-Trimbox never sends file names, folder paths, video or song titles, links you paste, your PC's name or your Windows user name. Text is scrubbed before it leaves: any file path, link, or your user name is replaced by a placeholder.
+Crash reports omit the text of exceptions and local file names and paths. They keep the exception type and the code stack, with local directory paths removed.
 
 Builds you make yourself from this source never send anything.
 
@@ -22,4 +22,4 @@ Builds you make yourself from this source never send anything.
 
 ## Local files
 
-Settings, logs and preview pictures are stored in `%LOCALAPPDATA%\Trimbox`. Logs contain file names to help with troubleshooting, and they stay on your PC.
+Settings and preview pictures are stored in `%LOCALAPPDATA%\Trimbox`. Troubleshooting logs are written only when diagnostics are explicitly enabled for a test build. They may contain file names and are not sent by the app.

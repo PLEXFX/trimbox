@@ -45,7 +45,7 @@ public sealed class Saver
 
         // A different extension means a new file name; never overwrite or recycle a file that is already there.
         if (!string.Equals(target, source, StringComparison.OrdinalIgnoreCase) && File.Exists(target))
-            throw new IOException($"A file named \"{Path.GetFileName(target)}\" is already in this folder.");
+            throw new IOException("A file with that name is already in this folder.");
 
         // Replace must really go to the Recycle Bin. Find out now, before minutes of work, never at the swap.
         if (request.Mode == SaveMode.Replace)

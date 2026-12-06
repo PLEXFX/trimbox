@@ -40,7 +40,7 @@ public static class FileSwap
         if (permanent)
         {
             if (File.Exists(targetPath) && !string.Equals(targetPath, originalPath, StringComparison.OrdinalIgnoreCase))
-                throw new IOException($"A file named \"{Path.GetFileName(targetPath)}\" is already in this folder.");
+                throw new IOException("A file with that name is already in this folder.");
             File.Delete(originalPath);
             File.Move(newFile, targetPath);
             return new SwapResult(originalPath, targetPath, oldSize, newSize, SaveMode.ReplacePermanently);

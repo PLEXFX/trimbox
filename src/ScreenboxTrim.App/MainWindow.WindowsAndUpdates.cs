@@ -12,6 +12,7 @@ public sealed partial class MainWindow
     private UpdateManager _updater;
     private VelopackAsset _verifiedUpdate;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer _updateTimer;
+    private readonly HashSet<string> _announcedUpdateVersions = new(StringComparer.OrdinalIgnoreCase);
     private bool _updateBusy, _restartForUpdate, _defaultPlayerPromptDismissed;
 
     private void WireWindowsAndUpdates()
@@ -49,16 +50,7 @@ public sealed partial class MainWindow
         };
         UpdateCheckButton.Click += async (_, _) =>
         {
-            if (_verifiedUpdate != null)
-            {
-                if (!CanApplyUpdate())
-                {
-                    UpdateStatusText.Text = "Finish saving or close Trim before restarting.";
-                    return;
-                }
-                _restartForUpdate = true;
-                Close();
-            }
+            if (_verifiedUpdate is { } ready) await RestartForUpdateAsync(ready);
             else await CheckUpdatesAsync(manual: true);
         };
         UpdateNotesButton.Visibility = string.IsNullOrWhiteSpace(_settings.LatestUpdateNotes) ? Visibility.Collapsed : Visibility.Visible;
@@ -90,9 +82,12 @@ public sealed partial class MainWindow
             if (_verifiedUpdate == null) await RestoreVerifiedUpdateAsync();
             if (_settings.UpdateMode != 0 && _verifiedUpdate == null) await CheckUpdatesAsync();
             if (feed != null && _verifiedUpdate != null &&
-                Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_APPLY_UPDATE") == "1") Close();
+                                Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_APPLY_UPDATE") == "1") Close();
         };
-        Root.Loaded += (_, _) => _updateTimer.Start();
+        Root.Loaded += (_, _) =>
+        {
+            _updateTimer.Start();
+        };
     }
 
     private void RefreshDefaultPlayer()
@@ -149,6 +144,50 @@ public sealed partial class MainWindow
         if (percent >= 0) UpdateProgress.Value = percent;
     }
 
+    private async Task RestartForUpdateAsync(VelopackAsset ready)
+    {
+        if (_updateBusy || _closing) return;
+        if (!CanApplyUpdate())
+        {
+            UpdateStatusText.Text = _saving
+                ? "A save is still running. Restart when it finishes."
+                : "Finish or close the current trim before restarting.";
+            return;
+        }
+
+        _updateBusy = true;
+        try
+        {
+            ShowUpdateCard("Verifying the downloaded update.", "Verifying", enabled: false, percent: -2);
+            if (!await PackageMatchesAsync(ready.FileName, _settings.VerifiedUpdateSha256))
+                throw new InvalidDataException("The update package changed after download.");
+            if (_closing) return;
+            if (!CanApplyUpdate())
+            {
+                SetUpdateReady(ready);
+                UpdateStatusText.Text = "Finish the current save or trim before restarting.";
+                return;
+            }
+
+            _restartForUpdate = true;
+            ShowUpdateCard("Restarting Trimbox to install the verified update.", "Restarting", enabled: false, percent: -2);
+            Close();
+        }
+        catch (OperationCanceledException) when (_closing) { }
+        catch (Exception ex)
+        {
+            App.Event("update.restart_verification_failed", ex.GetType().Name);
+            _verifiedUpdate = null;
+            _settings.VerifiedUpdateSha256 = null;
+            _settings.VerifiedUpdateFileName = null;
+            _settings.PendingUpdateNoticeVersion = null;
+            _settings.LatestUpdateNotes = null;
+            UpdateNotesButton.Visibility = Visibility.Collapsed;
+            SaveSettingsSoon();
+            ShowUpdateCard("Could not verify the downloaded update. Check again before restarting.", "Check again", enabled: true);
+        }
+        finally { _updateBusy = false; }
+    }
     private static string UpdateFailureText(Exception ex) => ex switch
     {
         HttpRequestException or System.Net.Sockets.SocketException or TimeoutException or TaskCanceledException =>
@@ -161,7 +200,7 @@ public sealed partial class MainWindow
     {
         if (_closing || _updateBusy || !_updater.IsInstalled || (!manual && _settings.UpdateMode == 0)) return;
         _updateBusy = true;
-        ShowUpdateCard("Checking for updates…", "Check for updates", enabled: false, percent: -2);
+        ShowUpdateCard("Checking for updates.", "Checking", enabled: false, percent: -2);
         try
         {
             var update = await _updater.CheckForUpdatesAsync().WaitAsync(_updateLifetime.Token);
@@ -174,6 +213,9 @@ public sealed partial class MainWindow
             var release = update.TargetFullRelease;
             if (string.IsNullOrWhiteSpace(release.SHA256) || release.SHA256.Length != 64 || !release.SHA256.All(Uri.IsHexDigit))
                 throw new InvalidDataException("The release is missing a SHA-256 checksum.");
+
+            if (_announcedUpdateVersions.Add(release.Version.ToString()))
+                ShowToast("New update available", seconds: 2.5);
 
             string verified;
             try { verified = await DownloadAndVerifyAsync(update, ignoreDeltas: false); }
@@ -217,19 +259,20 @@ public sealed partial class MainWindow
     {
         var release = update.TargetFullRelease;
         bool delta = !ignoreDeltas && update.DeltasToTarget is { Length: > 0 };
-        ShowUpdateCard($"Downloading {release.Version}…", "Check for updates", enabled: false, percent: 0);
+        string downloadStatus = $"Downloading Trimbox {release.Version}."; ShowUpdateCard(downloadStatus, "Downloading", enabled: false, percent: 0);
         // A whole-package download: the same release with no deltas, so Velopack fetches the full file
         var plan = ignoreDeltas ? new UpdateInfo(release, false, null, Array.Empty<VelopackAsset>()) : update;
         await _updater.DownloadUpdatesAsync(plan,
             percent => DispatcherQueue.TryEnqueue(() =>
             {
-                if (_updateBusy) ShowUpdateCard($"Downloading {release.Version}… {percent}%", "Check for updates", enabled: false, percent: percent);
+                if (_updateBusy && UpdateStatusText.Text == downloadStatus) UpdateProgress.Value = Math.Clamp(percent, 0, 100);
             }),
             _updateLifetime.Token);
         var pending = _updater.UpdatePendingRestart;
         if (pending == null || !Equals(pending.Version, release.Version) ||
             !string.Equals(pending.FileName, release.FileName, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The downloaded package is not the one that was announced.");
+        ShowUpdateCard("Verifying the downloaded update.", "Verifying", enabled: false, percent: -2);
         string hash = await HashPackageAsync(release.FileName);
         if (hash.Length == 0) throw new InvalidDataException("The downloaded package could not be read.");
         if (!string.Equals(hash, release.SHA256, StringComparison.OrdinalIgnoreCase) && !delta)
@@ -273,7 +316,7 @@ public sealed partial class MainWindow
         _settings.PendingUpdateNoticeVersion = release.Version.ToString();
         SaveSettingsSoon();
         UpdateNotesButton.Visibility = string.IsNullOrWhiteSpace(_settings.LatestUpdateNotes) ? Visibility.Collapsed : Visibility.Visible;
-        ShowUpdateCard($"{release.Version} is ready. Restart Trimbox to install it.", "Restart to update", enabled: true, accent: true);
+        ShowUpdateCard($"Trimbox {release.Version} is ready. Restart when you finish editing.", "Restart to update", enabled: true, accent: true);
     }
 
     private async Task ShowUpdateNotesAsync()
@@ -302,8 +345,8 @@ public sealed partial class MainWindow
         try
         {
             if (_verifiedUpdate is not { } ready) return;
-            _updater.WaitExitThenApplyUpdates(ready, silent: !_restartForUpdate, restart: _restartForUpdate);
-            App.Event("update.apply_on_exit", ready.Version.ToString());
+            _updater.WaitExitThenApplyUpdates(ready, silent: true, restart: _restartForUpdate);
+            App.Event("update.apply_on_exit", $"{ready.Version}; silent=true; restart={_restartForUpdate}");
         }
         catch (Exception ex) { App.Log("apply update", ex); }
     }
