@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3-beta2 - 2026-12-06
+
+- Videos with embedded chapters now show small marks on the playback seek bar. Hover over a mark to see its chapter name.
+
 ## 0.2.3-beta1 - 2026-12-06
 
 - Social compression saves a separate 30 FPS copy under 20 MB, from the whole video or just the parts you kept.
