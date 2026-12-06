@@ -14,7 +14,7 @@ A free, open-source video player for Windows 11 with simple trim tools. Watch a 
 
 ## Install
 
-Download `PLEXFX.Trimbox-win-Setup.exe` from the latest [release](https://github.com/PLEXFX/trimbox/releases) and run it. No administrator rights needed.
+Download `Trimbox-Setup.exe` from the latest [release](https://github.com/PLEXFX/trimbox/releases) and run it. No administrator rights needed.
 
 Windows may say it "protected your PC" because the installer is not code-signed yet. Click **More info → Run anyway**. You can check the file against the SHA-256 checksum listed on the release.
 
