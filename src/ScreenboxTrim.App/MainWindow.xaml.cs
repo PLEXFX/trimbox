@@ -423,6 +423,7 @@ public sealed partial class MainWindow : Window
         _sizeEstimator = null;
         _opening = true;
         _currentSec = startMs / 1000.0;
+        SeekBar.Chapters = Array.Empty<MediaChapter>();
         SeekBar.Length = 0;
         TimeText.Text = "Opening...";
         _ended = false;
@@ -527,10 +528,32 @@ public sealed partial class MainWindow : Window
             if (_closing || generation != _openGeneration) return;
             _info = info;
             SeekBar.Length = info.Duration;
+            SeekBar.Chapters = !_isAudio && !IsUrl(path) ? info.Chapters : Array.Empty<MediaChapter>();
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_CHAPTER_COUNT"), out int expectedChapters))
+                _ = CheckChaptersAsync(generation, expectedChapters);
 
         }
         catch (OperationCanceledException) { App.Event("probe.cancelled", "generation=" + generation); }
         catch (Exception ex) { App.Log("probe", ex); }
+    }
+
+    private async Task CheckChaptersAsync(int generation, int expected)
+    {
+        try
+        {
+            for (int i = 0; i < 30 && SeekBar.ActualWidth < 30; i++) await Task.Delay(100);
+            if (_closing || generation != _openGeneration) return;
+            SeekBar.CheckChapterTicks(expected);
+            if (expected > 0)
+            {
+                SeekBar.IsEditing = true;
+                try { SeekBar.CheckChapterTicks(0); }
+                finally { SeekBar.IsEditing = false; }
+                SeekBar.CheckChapterTicks(expected);
+            }
+            App.Event("test.chapters", $"passed; count={expected}");
+        }
+        catch (Exception ex) { App.Log("chapter test", ex); App.Event("test.chapters", "failed"); }
     }
 
     private void ShowVideoUi(bool video)

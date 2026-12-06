@@ -10,8 +10,13 @@ public readonly record struct Piece(double Start, double End)
     public double Length => End - Start;
 }
 
+public readonly record struct MediaChapter(double Start, string Title);
+
 public sealed record MediaInfo(double Duration, int Width, int Height, string VideoCodec, long SizeBytes,
-    double VideoBitrate = 0, double AudioBitrate = 0, bool HasAudio = false, double FrameRate = 0);
+    double VideoBitrate = 0, double AudioBitrate = 0, bool HasAudio = false, double FrameRate = 0)
+{
+    public IReadOnlyList<MediaChapter> Chapters { get; init; } = Array.Empty<MediaChapter>();
+}
 
 /// <summary>Runs ffmpeg and ffprobe: lossless multi-cut, HEVC compression, probing and checking.</summary>
 public sealed class MediaTools
@@ -47,7 +52,7 @@ public sealed class MediaTools
     {
         var (_, output, _) = await RunAsync(Ffprobe,
             new[] { "-v", "error",
-                    "-show_entries", "stream=codec_type,codec_name,width,height,bit_rate,avg_frame_rate,r_frame_rate:format=duration,size,bit_rate",
+                    "-show_entries", "stream=codec_type,codec_name,width,height,bit_rate,avg_frame_rate,r_frame_rate:format=duration,size,bit_rate:chapter=start_time:chapter_tags=title",
                     "-of", "json", path }, ct);
         using var doc = System.Text.Json.JsonDocument.Parse(output);
         var root = doc.RootElement;
@@ -91,7 +96,31 @@ public sealed class MediaTools
         double dur = 0, size = 0, fbr = 0;
         if (root.TryGetProperty("format", out var fmt)) { dur = Num(fmt, "duration"); size = Num(fmt, "size"); fbr = Num(fmt, "bit_rate"); }
         if (vbr <= 0 && fbr > 0) vbr = Math.Max(0, fbr - (hasAudio ? (abr > 0 ? abr : 128_000) : 0));
-        return new MediaInfo(dur, w, h, vcodec, (long)size, vbr, abr, hasAudio, fps);
+        var chapters = new List<MediaChapter>();
+        if (root.TryGetProperty("chapters", out var entries) && entries.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var entry in entries.EnumerateArray())
+            {
+                if (!entry.TryGetProperty("start_time", out var time) ||
+                    !double.TryParse(time.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double start) ||
+                    !double.IsFinite(start) || start < 0 || (dur > 0 && start >= dur)) continue;
+                string title = "";
+                if (entry.TryGetProperty("tags", out var tags))
+                    foreach (var tag in tags.EnumerateObject())
+                        if (tag.Name.Equals("title", StringComparison.OrdinalIgnoreCase) && tag.Value.ValueKind == System.Text.Json.JsonValueKind.String)
+                        {
+                            title = tag.Value.GetString()!.Trim();
+                            break;
+                        }
+                chapters.Add(new MediaChapter(start, title));
+            }
+        }
+        return new MediaInfo(dur, w, h, vcodec, (long)size, vbr, abr, hasAudio, fps)
+        {
+            Chapters = chapters.OrderBy(c => c.Start).DistinctBy(c => c.Start)
+                .Select((c, i) => string.IsNullOrWhiteSpace(c.Title) ? c with { Title = $"Chapter {i + 1}" } : c)
+                .ToArray()
+        };
     }
 
     /// <summary>Times (seconds) of every keyframe in the first video stream. Reads packets only, no decoding.</summary>

@@ -31,6 +31,8 @@ public sealed class Timeline : UserControl
     // Section times and labels sit in their own layer, so they are never squashed while the strip grows
     private readonly Canvas _labelLayer = new() { IsHitTestVisible = false };
     private Rectangle _normalTrack;
+    private readonly Canvas _chapterTicks = new() { IsHitTestVisible = false, Opacity = 0.88 };
+    private IReadOnlyList<MediaChapter> _chapters = Array.Empty<MediaChapter>();
     private bool _refreshing, _refreshQueued;
     private readonly Canvas _canvas = new() { Background = new SolidColorBrush(Colors.Transparent) };
     private readonly Border _hoverBox = new() { Visibility = Visibility.Collapsed, CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 2, 6, 3), IsHitTestVisible = false };
@@ -159,6 +161,9 @@ public sealed class Timeline : UserControl
     {
         if (Application.Current.Resources.TryGetValue("SystemAccentColor", out var c) && c is Color color) _accent.Color = color;
         _hoverText.Foreground = _white;
+        _hoverText.MaxWidth = 260;
+        _hoverText.TextTrimming = TextTrimming.CharacterEllipsis;
+
         _hoverBox.Background = new SolidColorBrush(Color.FromArgb(255, 45, 45, 45));
         _hoverBox.Child = _hoverText;
         _preview.Child = _previewImage;
@@ -197,13 +202,13 @@ public sealed class Timeline : UserControl
         Canvas.SetLeft(_playLine, -1); Canvas.SetTop(_playLine, LabelLane);
         Canvas.SetLeft(_playGrip, -GripWidth / 2); Canvas.SetTop(_playGrip, LabelLane + StripTop - GripHeight - 1);
         _playhead.Children.Add(_playLine); _playhead.Children.Add(_playGrip);
-        foreach (var element in new UIElement[] { _normalTrack, _played, _thumb, _pieceLayer, _labelLayer, _snapLayer, _notchTick, _startHandle, _endHandle, _playhead, _startTime, _endTime, _hoverBox, _preview }) _canvas.Children.Add(element);
+        foreach (var element in new UIElement[] { _normalTrack, _played, _chapterTicks, _thumb, _pieceLayer, _labelLayer, _snapLayer, _notchTick, _startHandle, _endHandle, _playhead, _startTime, _endTime, _hoverBox, _preview }) _canvas.Children.Add(element);
         Content = _canvas;
         IsTabStop = true;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         Height = LabelLane + NormalBar;
         AutomationProperties.SetName(this, "Video timeline");
-        _canvas.SizeChanged += (_, _) => Refresh();
+        _canvas.SizeChanged += (_, _) => { Refresh(); DrawChapterTicks(); };
         _canvas.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnPressed), true);
         _canvas.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnMoved), true);
         _canvas.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnReleased), true);
@@ -259,12 +264,12 @@ public sealed class Timeline : UserControl
     }
 
     public bool IsDragging => _scrubbing || _dragPiece >= 0;
-    public double Length { get => _length; set { double length = Math.Max(0, value); if (_length == length) return; _length = length; Refresh(); } }
+    public double Length { get => _length; set { double length = Math.Max(0, value); if (_length == length) return; _length = length; Refresh(); DrawChapterTicks(); } }
     public double Time { get => _time; set { if (_scrubbing) return; _time = Math.Clamp(value, 0, _length); UpdateCursorShapes(); } }
     public bool IsEditing
     {
         get => _editing;
-        set { if (_editing == value) return; EndDrag(false); StopMotion(); _editing = value; Height = LabelLane + (value ? EditBar : NormalBar); Refresh(); }
+        set { if (_editing == value) return; EndDrag(false); StopMotion(); _editing = value; Height = LabelLane + (value ? EditBar : NormalBar); Refresh(); DrawChapterTicks(); }
     }
     public CutPlan Plan
     {
@@ -310,6 +315,72 @@ public sealed class Timeline : UserControl
     private double TimeAt(double x) => _length <= 0 ? 0 : Math.Clamp((x - Inset) / TrackWidth, 0, 1) * _length;
     /// <summary>Where an edge is drawn: the dragged (or settling) edge follows the notch, every other edge its time.</summary>
     private double XDraw(double seconds) => !double.IsNaN(_dragSnap) && Math.Abs(seconds - _dragSnap) < 1e-6 ? _dragVisX : XOf(seconds);
+
+    public IReadOnlyList<MediaChapter> Chapters
+    {
+        get => _chapters;
+        set
+        {
+            _chapters = value;
+            _hoverBox.Visibility = Visibility.Collapsed;
+            DrawChapterTicks();
+        }
+    }
+
+    private void DrawChapterTicks()
+    {
+        _chapterTicks.Children.Clear();
+        if (_editing || _length <= 0 || _canvas.ActualWidth <= Inset * 2 || _chapters.Count == 0) return;
+        // Canvas placement keeps the ticks aligned with the thumb without adding pointer targets.
+        foreach (var chapter in _chapters)
+        {
+            if (chapter.Start >= _length) continue;
+            double x = XOf(chapter.Start);
+            var tick = new Rectangle { Width = 2, Height = 8, RadiusX = 1, RadiusY = 1, Fill = _white };
+            Canvas.SetLeft(tick, x - 1);
+            Canvas.SetTop(tick, TrackCenter - 4);
+            _chapterTicks.Children.Add(tick);
+        }
+
+    }
+
+    internal void CheckChapterTicks(int expected)
+    {
+        if (!_editing && _canvas.ActualWidth <= Inset * 2)
+            throw new InvalidOperationException("Timeline has not been laid out.");
+        if (_chapterTicks.Children.Count != expected || _chapterTicks.IsHitTestVisible)
+            throw new InvalidOperationException("Wrong count or hit testing for chapter ticks.");
+        if (expected == 0) return;
+        var chapter = _chapters[expected - 1];
+        var tick = _chapterTicks.Children[expected - 1];
+        double x = XOf(chapter.Start);
+        if (Math.Abs(Canvas.GetLeft(tick) + 1 - x) > 0.01 || ChapterAtPointer(x) != chapter.Title)
+            throw new InvalidOperationException("Chapter position or hover title did not match.");
+        if (ChapterAtPointer(-100) != null)
+            throw new InvalidOperationException("Timeline incorrectly reported a title away from a mark.");
+        ShowHover(x, chapter.Start, preview: false, chapter: ChapterAtPointer(x));
+        if (_hoverText.Text != chapter.Title) throw new InvalidOperationException("Hover text did not show the chapter title.");
+        ShowHover(x, chapter.Start, preview: false);
+        if (_hoverText.Text != MediaFolder.FormatTime(chapter.Start))
+            throw new InvalidOperationException("Scrubbing tooltip did not use the normal time.");
+        _hoverBox.Visibility = Visibility.Collapsed;
+    }
+
+    private string ChapterAtPointer(double x)
+    {
+        if (_editing) return null;
+        string title = null;
+        double closest = 5;
+        foreach (var chapter in _chapters)
+        {
+            if (chapter.Start >= _length) continue;
+            double distance = Math.Abs(XOf(chapter.Start) - x);
+            if (distance > closest) continue;
+            closest = distance;
+            title = chapter.Title;
+        }
+        return title;
+    }
 
     private void Refresh()
     {
@@ -703,7 +774,7 @@ public sealed class Timeline : UserControl
         {
             double t = TimeAt(x);
             bool overRemoved = _editing && _plan != null && !_plan.Pieces[_plan.IndexAt(t)].Keep;
-            ShowHover(x, t, preview: !overRemoved);
+            ShowHover(x, t, preview: !overRemoved, chapter: position.Y >= LabelLane ? ChapterAtPointer(x) : null);
             bool over = OverPlayhead(x, position.Y);
             int edge = !over && position.Y >= LabelLane ? EdgeAt(x) : -1;
             ProtectedCursor = over ? GrabCursor : edge >= 0 ? EdgeCursor : null;
@@ -960,11 +1031,11 @@ public sealed class Timeline : UserControl
         SelectionChanged?.Invoke(); e.Handled = true; return true;
     }
 
-    private void ShowHover(double x, double seconds, bool preview = true)
+    private void ShowHover(double x, double seconds, bool preview = true, string chapter = null)
     {
-        _hoverText.Text = MediaFolder.FormatTime(seconds);
+        _hoverText.Text = chapter ?? MediaFolder.FormatTime(seconds);
         _hoverBox.Visibility = Visibility.Visible;
-        _hoverBox.Measure(new Size(200, 40));
+        _hoverBox.Measure(new Size(Math.Min(272, Width_), 40));
         Canvas.SetLeft(_hoverBox, Math.Clamp(x - _hoverBox.DesiredSize.Width / 2, 0, Math.Max(0, Width_ - _hoverBox.DesiredSize.Width)));
         Canvas.SetTop(_hoverBox, 0);
         if (preview) ShowPreview(x, seconds); else _preview.Visibility = Visibility.Collapsed;

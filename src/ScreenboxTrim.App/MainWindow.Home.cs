@@ -235,6 +235,7 @@ public sealed partial class MainWindow
         UpdateMediaStatus();
         _info = null;
         SeekBar.Previews = null;
+        SeekBar.Chapters = Array.Empty<ScreenboxTrim.Engine.MediaChapter>();
         _previews?.Dispose();
         _previews = null;
         HideOpening();
