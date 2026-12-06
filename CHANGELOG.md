@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3-beta1 - 2026-12-06
+
+- Social compression saves a separate 30 FPS copy under 20 MB, from the whole video or just the parts you kept.
+- The Compress panel keeps the current file size in view and resizes smoothly when switching between Quality and Social.
+- Compression progress and other Trimbox pop-ups now use the same pointer-following edge light.
+
 ## 0.2.2-beta2 - 2026-12-05
 
 - The last two cards in Settings (Automatic updates and Send crash reports) now slide in with the rest of the page.

@@ -36,9 +36,13 @@ public sealed partial class MainWindow
             MiniBar.RegisterPropertyChangedCallback(FrameworkElement.MarginProperty, (_, _) => MiniBarShadow.Margin = MiniBar.Margin);
             // Notices. Settings cards have no lit edge any more: they follow Windows' own Settings (2026-12-05), see WireSettingsCards
             AddEdge(new RevealEdge(Toast, 8f, 70f, 0xA8));
+            // Shared by Compress, cuts, and link downloads. The visual never intercepts Cancel.
+            AddEdge(new RevealEdge(SaveCard, (float)SaveCard.CornerRadius.TopLeft, 70f, 0xA8,
+                () => SaveCard.Visibility == Visibility.Visible));
             // The "make Trimbox your default player" notice on Home
             AddEdge(new RevealEdge(DefaultPlayerNotice, 6f, 70f, 0xA8, () => PagesShowing() && HomePage.Visibility == Visibility.Visible && DefaultPlayerNotice.IsOpen));
             LightPopup(CompressFlyout);
+            LightPopup(OpenMenu);
             // Handled moves too: sliders and buttons keep their pointer events
             Root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnRevealPointer), true);
             Root.AddHandler(UIElement.PointerExitedEvent, new PointerEventHandler(OnRevealPointerExited), true);
@@ -94,6 +98,53 @@ public sealed partial class MainWindow
             }
             added.Clear();
         };
+    }
+
+    private async Task<ContentDialogResult> ShowLitDialogAsync(ContentDialog dialog)
+    {
+        RevealEdge edge = null;
+        var move = new PointerEventHandler(OnRevealPointer);
+        var exit = new PointerEventHandler((sender, args) =>
+        {
+            if (edge == null) return;
+            var p = args.GetCurrentPoint(edge.Element).Position;
+            if (p.X <= 0 || p.Y <= 0 || p.X >= edge.Element.ActualWidth || p.Y >= edge.Element.ActualHeight)
+                edge.Light(false, _uiSettings.AnimationsEnabled);
+        });
+        void Opened(ContentDialog sender, ContentDialogOpenedEventArgs args)
+        {
+            try
+            {
+                if (FindDialogSurface(sender) is not Border surface) return;
+                edge = new RevealEdge(surface, (float)surface.CornerRadius.TopLeft, 70f, 0xA8);
+                surface.AddHandler(UIElement.PointerMovedEvent, move, true);
+                surface.AddHandler(UIElement.PointerExitedEvent, exit, true);
+                AddEdge(edge);
+            }
+            catch (Exception ex) { App.Log("reveal dialog", ex); }
+        }
+
+        dialog.Opened += Opened;
+        try { return await dialog.ShowAsync(); }
+        finally
+        {
+            dialog.Opened -= Opened;
+            if (edge != null)
+            {
+                _edges.Remove(edge);
+                edge.Element.RemoveHandler(UIElement.PointerMovedEvent, move);
+                edge.Element.RemoveHandler(UIElement.PointerExitedEvent, exit);
+                edge.Remove();
+            }
+        }
+    }
+
+    private static Border FindDialogSurface(DependencyObject root)
+    {
+        if (root is Border b && b.Name == "BackgroundElement") return b;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            if (FindDialogSurface(VisualTreeHelper.GetChild(root, i)) is Border found) return found;
+        return null;
     }
 
     private static Control FindPresenter(UIElement root)

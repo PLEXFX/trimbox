@@ -288,7 +288,7 @@ public sealed partial class MainWindow
                 Content = new TextBlock { Text = _settings.LatestUpdateNotes, TextWrapping = TextWrapping.Wrap },
             }
         };
-        await dialog.ShowAsync();
+        await ShowLitDialogAsync(dialog);
     }
 
     private bool CanApplyUpdate() => !_saving && (!_editing || _plan == null || _plan.IsUnchanged);

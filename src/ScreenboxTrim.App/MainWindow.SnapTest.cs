@@ -8,6 +8,55 @@ public sealed partial class MainWindow
 {
     private bool _snapTestDone;
 
+    private async Task CheckCompressMotionAsync()
+    {
+        try
+        {
+            await Task.Delay(500);
+            OpenCompress();
+            await Task.Delay(350);
+            double qualityHeight = CompressModeViewport.ActualHeight;
+            string originalSize = CompressNow.Text;
+            CompressModePicker.SelectedIndex = 1;
+            await Task.Delay(35);
+            double middleHeight = CompressModeViewport.ActualHeight;
+            CompressModePicker.SelectedIndex = 0;
+            await Task.Delay(35);
+            CompressModePicker.SelectedIndex = 1;
+            await Task.Delay(400);
+            double socialHeight = CompressModeViewport.ActualHeight;
+            if (!_compressOpen || string.IsNullOrWhiteSpace(originalSize) || CompressNow.Text != originalSize
+                || !SocialMode || (string)CompressStart.Content != "Save copy" || socialHeight >= qualityHeight
+                || _compressModeAnimating || CompressModeViewport.Clip != null)
+                throw new InvalidOperationException("Compress mode switch did not settle.");
+            CompressFlyout.Hide();
+            await Task.Delay(200);
+
+            ShowSaveCard(true);
+            await Task.Delay(180);
+            if (!_edges.Any(edge => edge.Element == SaveCard && edge.IsAllowed))
+                throw new InvalidOperationException("The save progress panel has no edge light.");
+            ShowSaveCard(false);
+            await Task.Delay(180);
+
+            var dialog = new Microsoft.UI.Xaml.Controls.ContentDialog {
+                XamlRoot = Root.XamlRoot, Title = "Trimbox test", CloseButtonText = "Close"
+            };
+            bool dialogLit = false;
+            dialog.Opened += (_, _) => DispatcherQueue.TryEnqueue(() =>
+            {
+                dialogLit = _edges.Any(edge => edge.Element.Name == "BackgroundElement");
+                dialog.Hide();
+            });
+            await ShowLitDialogAsync(dialog);
+            if (!dialogLit || _edges.Any(edge => edge.Element.Name == "BackgroundElement"))
+                throw new InvalidOperationException("Dialog edge light did not attach and detach.");
+            App.Event("test.compress_motion.pass", $"quality={qualityHeight:0.0}; mid={middleHeight:0.0}; social={socialHeight:0.0}; progressEdge=true; dialogEdge=true");
+            CompressModePicker.SelectedIndex = 0;
+        }
+        catch (Exception ex) { App.Log("test.compress_motion.fail", ex); }
+    }
+
     /// <summary>
     /// SCREENBOXTRIM_TEST_SNAP=1: after the first video plays, opens Trim, splits it, drags the end handle through the snap
     /// places (Timeline.RunSnapTest), toggles Snap, closes Trim, then opens the Compress panel and logs its size while the
@@ -15,7 +64,14 @@ public sealed partial class MainWindow
     /// </summary>
     private async void RunSnapTestOnce()
     {
-        if (_snapTestDone || Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_SNAP") != "1") return;
+        if (_snapTestDone) return;
+        if (Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_COMPRESS_MOTION") == "1")
+        {
+            _snapTestDone = true;
+            await CheckCompressMotionAsync();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_SNAP") != "1") return;
         _snapTestDone = true;
         try
         {

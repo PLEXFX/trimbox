@@ -70,6 +70,7 @@ public sealed partial class MainWindow
         CompressFlyout.Closed += (_, _) =>
         {
             _compressOpen = false;
+            ResetCompressModeMotion();
             _compressClosedAt = Stopwatch.GetTimestamp();
             CompressButton.IsChecked = false;
             _menusOpen = Math.Max(0, _menusOpen - 1);
@@ -79,12 +80,19 @@ public sealed partial class MainWindow
         QualitySlider.ValueChanged += (_, _) => { if (!_suppressQuality) ShowEstimate(); };
         CompressButton.PointerEntered += (_, _) => PrefetchEstimate();
         CompressCancel.Click += (_, _) => CompressFlyout.Hide();
+        CompressModePicker.SelectionChanged += (_, _) =>
+        {
+            if (!_compressOpen) return;
+            SwitchCompressMode();
+            if (!SocialMode) _ = StartEstimateAsync();
+        };
         CompressStart.Click += async (_, _) =>
         {
-            _settings.CompressQuality = (int)QualitySlider.Value;
+            bool social = SocialMode;
+            if (!social) _settings.CompressQuality = (int)QualitySlider.Value;
             var kind = _compressCut ? SaveKind.CutAndCompress : SaveKind.Compress;
             CompressFlyout.Hide();
-            await StartSaveAsync(kind);
+            await StartSaveAsync(kind, social);
         };
 
         SaveCancel.Click += (_, _) => { _saveCts?.Cancel(); SaveCancel.IsEnabled = false; };
@@ -310,7 +318,7 @@ public sealed partial class MainWindow
                     DefaultButton = ContentDialogButton.Close,
                     RequestedTheme = ElementTheme.Dark,
                 };
-                if (await dialog.ShowAsync() != ContentDialogResult.Primary) { EditToggle.IsChecked = true; return; }
+                if (await ShowLitDialogAsync(dialog) != ContentDialogResult.Primary) { EditToggle.IsChecked = true; return; }
             }
             if (animate) await PlayEditExitAsync(DiscardEditState);
             else DiscardEditState();
@@ -498,6 +506,9 @@ public sealed partial class MainWindow
         _compressCut && _plan != null ? _plan.KeptRanges().Sum(r => r.End - r.Start) : _info?.Duration ?? 0;
 
     private bool _panelOpening;
+    private int _compressModeMotion;
+    private bool _compressModeAnimating;
+    private bool SocialMode => CompressModePicker.SelectedIndex == 1;
 
     private void OnCompressOpening()
     {
@@ -506,12 +517,78 @@ public sealed partial class MainWindow
         CompressButton.IsChecked = true;
         CompressStart.IsEnabled = !_compressCut || _keysReady;
         CompressTitle.Text = _compressCut ? "Save cut and compress" : "Compress video";
-        CompressStart.Content = _compressCut ? "Save" : "Compress";
         try { CompressNow.Text = _path != null ? "Now " + MediaFolder.FormatSize(new FileInfo(_path).Length) : ""; } catch { CompressNow.Text = ""; }
         // Setting the slider here is not a move by Thomas, so it must not trigger a second estimate
         _suppressQuality = true;
         QualitySlider.Value = Math.Clamp(_settings.CompressQuality, 1, 100);
         _suppressQuality = false;
+        _panelOpening = true;
+        try { UpdateCompressMode(); }
+        finally { _panelOpening = false; }
+        if (!SocialMode) _ = StartEstimateAsync();
+    }
+
+    private void ResetCompressModeMotion()
+    {
+        ++_compressModeMotion;
+        _compressModeAnimating = false;
+        CompressModeViewport.Height = double.NaN;
+        CompressModeViewport.Clip = null;
+        CompressModeContent.Opacity = 1;
+    }
+
+    private void SwitchCompressMode()
+    {
+        double from = CompressModeViewport.ActualHeight;
+        double width = CompressModeViewport.ActualWidth;
+        int motion = ++_compressModeMotion;
+        if (!_uiSettings.AnimationsEnabled || from < 1 || width < 1)
+        {
+            ResetCompressModeMotion();
+            UpdateCompressMode();
+            return;
+        }
+
+        // Lock the visible height before swapping content. Do not reset to Auto between rapid toggles.
+        _compressModeAnimating = true;
+        CompressModeViewport.Height = from;
+        double startingOpacity = Math.Min(0.8, CompressModeContent.Opacity);
+        UpdateCompressMode();
+        CompressModeContent.Measure(new Windows.Foundation.Size(width, double.PositiveInfinity));
+        double to = CompressModeContent.DesiredSize.Height;
+        if (!double.IsFinite(to) || to < 1)
+        {
+            ResetCompressModeMotion();
+            return;
+        }
+
+        var clip = CompressModeViewport.Clip as Microsoft.UI.Xaml.Media.RectangleGeometry
+            ?? new Microsoft.UI.Xaml.Media.RectangleGeometry();
+        CompressModeViewport.Clip = clip;
+        double scale = Root.XamlRoot?.RasterizationScale ?? 1;
+        Motion.Drive(Motion.EnterMs, p =>
+        {
+            // Keep the flyout's placement and the clip aligned to the same physical pixel.
+            double height = Math.Round((from + (to - from) * p) * scale) / scale;
+            if (CompressModeViewport.Height != height) CompressModeViewport.Height = height;
+            if (clip.Rect.Height != height || clip.Rect.Width != width)
+                clip.Rect = new Windows.Foundation.Rect(0, 0, width, height);
+            CompressModeContent.Opacity = startingOpacity + (1 - startingOpacity) * p;
+        }, ResetCompressModeMotion, () => _compressOpen && motion == _compressModeMotion);
+    }
+
+    private void UpdateCompressMode()
+    {
+        bool social = SocialMode;
+        CompressQualityControls.Visibility = social ? Visibility.Collapsed : Visibility.Visible;
+        CompressEstimatePanel.Visibility = social ? Visibility.Collapsed : Visibility.Visible;
+        CompressSocialSummary.Visibility = social ? Visibility.Visible : Visibility.Collapsed;
+        CompressStart.Content = social ? "Save copy" : _compressCut ? "Save" : "Compress";
+        if (social)
+        {
+            CompressNote.Text = _compressCut ? "Saves only the kept footage. The original stays." : "Saves a separate copy. The original stays.";
+            return;
+        }
         CompressNote.Text = _compressCut
             ? "Saves only the kept parts, compressed, as one new file named \"(edited)\". The original stays."
             : _settings.ReplaceOriginal
@@ -519,11 +596,7 @@ public sealed partial class MainWindow
                 : "Saves a new file named \"(edited)\". The original stays.";
         if (_compressCut && _settings.ReplaceOriginal)
             CompressNote.Text = "Saves only the kept parts, compressed, and replaces the original. The old file goes to the Recycle Bin.";
-        // The panel opens showing its numbers and bar already in place; only later changes move (no regrowing bar)
-        _panelOpening = true;
-        try { ShowEstimate(); }
-        finally { _panelOpening = false; }
-        _ = StartEstimateAsync();
+        ShowEstimate();
     }
 
     /// <summary>Measuring starts when the pointer reaches the Compress button, so the first number is often ready as the panel opens.</summary>
@@ -567,9 +640,9 @@ public sealed partial class MainWindow
     /// </summary>
     private void ShowEstimate()
     {
-        if (!_compressOpen) return;
+        if (!_compressOpen || SocialMode) return;
         var estimator = _sizeEstimator;
-        bool animate = !_panelOpening;
+        bool animate = !_panelOpening && !_compressModeAnimating;
         long? bytes = estimator != null && _info != null ? estimator.Estimate((int)QualitySlider.Value, KeptSeconds()) : null;
         if (bytes == null || _path == null)
         {
@@ -629,7 +702,7 @@ public sealed partial class MainWindow
 
     // ---------- saving ----------
 
-    private async Task StartSaveAsync(SaveKind kind)
+    private async Task StartSaveAsync(SaveKind kind, bool social = false)
     {
         if (_saving || _path == null || _tools == null || _info == null || _mp == null) return;
         bool cut = kind is SaveKind.Cut or SaveKind.CutAndCompress;
@@ -645,7 +718,7 @@ public sealed partial class MainWindow
 
         // Saving a copy is the default. Replace asks first when the Recycle Bin cannot take the original.
         var mode = SaveMode.Copy;
-        if (_settings.ReplaceOriginal)
+        if (!social && _settings.ReplaceOriginal)
         {
             int generation = _openGeneration;
             string checking = _path;
@@ -661,7 +734,7 @@ public sealed partial class MainWindow
         }
 
         var request = new SaveRequest(_path, kind,
-            kind != SaveKind.Compress ? _plan.KeptRanges() : null, _settings.CompressQuality, _hardware, mode);
+            kind != SaveKind.Compress ? _plan.KeptRanges() : null, _settings.CompressQuality, _hardware, mode, Social: social);
         var keys = _keys;
         string original = _path;
         // Reopen where you were, unless you were in the last couple of seconds
@@ -736,12 +809,13 @@ public sealed partial class MainWindow
             DiscardEditState();
             if (swap.Mode == SaveMode.Copy)
             {
-                _settings.RememberCopy(swap.NewPath, original);
+                if (!social) _settings.RememberCopy(swap.NewPath, original);
                 SaveSettingsSoon();
                 // The notice below is this copy's "delete the original" offer, so opening it must not show a second one
                 _copyOffered.Add(swap.NewPath);
                 OpenFile(swap.NewPath, kind == SaveKind.Compress ? _resumeMs : 0);
-                ShowToast($"Saved a copy. {sizes}",
+                if (social) ShowToast($"Social copy saved. {MediaFolder.FormatSize(swap.NewSize)}.");
+                else ShowToast($"Saved a copy. {sizes}",
                     "Delete original", () => DeleteOriginalAsync(swap.NewPath, original), seconds: 15, glyph: "");
             }
             else if (!swap.CanUndo)
@@ -914,7 +988,7 @@ public sealed partial class MainWindow
             DefaultButton = ContentDialogButton.Primary,
             RequestedTheme = ElementTheme.Dark,
         };
-        var result = await dialog.ShowAsync();
+        var result = await ShowLitDialogAsync(dialog);
         App.Event("save.no_recycle_bin.choice", result.ToString());
         return result switch
         {
@@ -939,6 +1013,6 @@ public sealed partial class MainWindow
             DefaultButton = ContentDialogButton.Close,
             RequestedTheme = ElementTheme.Dark,
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        return await ShowLitDialogAsync(dialog) == ContentDialogResult.Primary;
     }
 }

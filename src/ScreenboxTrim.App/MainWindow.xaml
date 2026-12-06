@@ -866,13 +866,27 @@
                                     </Style>
                                 </Flyout.FlyoutPresenterStyle>
                                 <StackPanel Width="340" Padding="14" Spacing="12" RequestedTheme="Dark">
+                                    <StackPanel Spacing="5">
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                         <TextBlock x:Name="CompressTitle" Text="Compress video" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                         <TextBlock x:Name="CompressNow" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                    VerticalAlignment="Center" Typography.NumeralAlignment="Tabular" />
                                     </Grid>
-                                    <StackPanel Spacing="0">
+                                    <RadioButtons x:Name="CompressModePicker" MaxColumns="2" SelectedIndex="0"
+                                                  AutomationProperties.Name="Compression mode">
+                                        <RadioButton Content="Quality" />
+                                        <RadioButton AutomationProperties.Name="Social">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <SymbolIcon Symbol="Share" />
+                                                <TextBlock Text="Social" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </RadioButton>
+                                    </RadioButtons>
+                                    </StackPanel>
+                                    <Border x:Name="CompressModeViewport">
+                                        <StackPanel x:Name="CompressModeContent" Spacing="12">
+                                    <StackPanel x:Name="CompressQualityControls" Spacing="0">
                                         <Slider x:Name="QualitySlider" AutomationProperties.Name="Compression quality" Minimum="1" Maximum="100" Value="50"
                                                 ThumbToolTipValueConverter="{x:Null}" IsThumbToolTipEnabled="False" />
                                         <Grid Margin="0,-6,0,0">
@@ -882,7 +896,7 @@
                                         </Grid>
                                     </StackPanel>
                                     <!-- The estimate: new size, how much smaller, and a bar against the current size -->
-                                    <Grid Background="#1FFFFFFF" CornerRadius="6" Padding="14,12" RowSpacing="10">
+                                    <Grid x:Name="CompressEstimatePanel" Background="#1FFFFFFF" CornerRadius="6" Padding="14,12" RowSpacing="10">
                                         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                                         <Grid x:Name="EstimateNumbers" ColumnSpacing="8">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
@@ -899,8 +913,12 @@
                                         <!-- Two lines are always reserved, so the panel never changes height when the text arrives -->
                                         <TextBlock x:Name="EstimateSub" Grid.Row="2" MinHeight="32" MaxLines="2" TextTrimming="CharacterEllipsis" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                                     </Grid>
+                                    <TextBlock x:Name="CompressSocialSummary" Text="Under 20 MB · 30 FPS" Visibility="Collapsed"
+                                               Style="{StaticResource BodyStrongTextBlockStyle}" />
                                     <TextBlock x:Name="CompressNote" MinHeight="32" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
                                                Text="Replaces the original. The old file goes to the Recycle Bin." />
+                                        </StackPanel>
+                                    </Border>
                                     <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                                         <Button x:Name="CompressCancel" Content="Cancel" />
                                         <Button x:Name="CompressStart" Content="Compress" Style="{StaticResource AccentButtonStyle}" />

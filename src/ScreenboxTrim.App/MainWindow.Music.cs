@@ -233,6 +233,7 @@ public sealed partial class MainWindow
         AddCardEdge(button, 4f);
         button.Click += (_, _) => OpenFile(song.Path, poster: song.Cover);
         var menu = new MenuFlyout();
+        LightPopup(menu);
         var play = new MenuFlyoutItem { Text = "Play", Icon = new FontIcon { Glyph = "" } };
         play.Click += (_, _) => OpenFile(song.Path, poster: song.Cover);
         var reveal = new MenuFlyoutItem { Text = "Show in File Explorer", Icon = new FontIcon { Glyph = "" } };

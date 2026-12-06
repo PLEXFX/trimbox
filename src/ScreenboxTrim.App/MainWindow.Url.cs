@@ -116,7 +116,7 @@ public sealed partial class MainWindow
         dialog.Opened += (_, _) => box.Focus(FocusState.Programmatic);
         _linkBoxOpen = true;
         ContentDialogResult result;
-        try { result = await dialog.ShowAsync(); }
+        try { result = await ShowLitDialogAsync(dialog); }
         finally { _linkBoxOpen = false; }
         if (result != ContentDialogResult.Primary) return;
         string url = box.Text.Trim();

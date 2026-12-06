@@ -191,6 +191,55 @@ public sealed class MediaTools
         await RunFfmpegAsync(args, duration, progress, ct);
     }
 
+    public const long SocialMaxBytes = 20_000_000;
+
+    /// <summary>Encode a separate 30 fps copy without changing the video codec or container.</summary>
+    public async Task CompressSocialAsync(string source, string output, MediaInfo info, bool hardware,
+        IProgress<double>? progress, CancellationToken ct)
+    {
+        if (!double.IsFinite(info.Duration) || info.Duration <= 0)
+            throw new InvalidDataException("Trimbox could not read the video duration.");
+        var encoders = info.VideoCodec switch
+        {
+            "h264" => ("h264_nvenc", "libx264"),
+            "hevc" => ("hevc_nvenc", "libx265"),
+            "av1" => ("av1_nvenc", "libsvtav1"),
+            _ => throw new InvalidDataException("Social compression supports H.264, HEVC and AV1 videos without changing the video format.")
+        };
+        const int audioRate = 96_000;
+        long rate = (long)(19_000_000d * 8 / info.Duration) - (info.HasAudio ? audioRate : 0);
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            if (rate < 40_000)
+                throw new InvalidDataException("This video is too long to fit under 20 MB at 30 FPS. Try a shorter cut.");
+            async Task EncodeAsync(bool gpu)
+            {
+                var args = new List<string> { "-y", "-i", source, "-map", "0:v:0", "-map", "0:a:0?",
+                    "-vf", "fps=30", "-c:v", gpu ? encoders.Item1 : encoders.Item2,
+                    "-b:v", rate.ToString(CultureInfo.InvariantCulture),
+                    "-c:a", "aac", "-b:a", audioRate.ToString(CultureInfo.InvariantCulture) };
+                if (gpu) args.AddRange(new[] { "-preset", "p4", "-rc", "vbr" });
+                else if (info.VideoCodec == "av1") args.AddRange(new[] { "-preset", "10" });
+                else args.AddRange(new[] { "-preset", "fast" });
+                if (Path.GetExtension(output).ToLowerInvariant() is ".mp4" or ".mov" or ".m4v")
+                    args.AddRange(new[] { "-movflags", "+faststart" });
+                args.Add(output);
+                await RunFfmpegAsync(args, info.Duration, progress, ct);
+            }
+            try { await EncodeAsync(hardware); }
+            catch (InvalidOperationException) when (hardware)
+            {
+                ct.ThrowIfCancellationRequested();
+                hardware = false;
+                await EncodeAsync(false);
+            }
+            long actual = new FileInfo(output).Length;
+            if (actual < SocialMaxBytes) return;
+            rate = (long)(rate * (18_000_000d / actual));
+        }
+        throw new InvalidDataException("The export could not fit under 20 MB. Try a shorter cut.");
+    }
+
     /// <summary>Estimates the compressed file size by encoding a few short samples at the chosen quality.</summary>
     public async Task<long> EstimateCompressedSizeAsync(string source, MediaInfo info, int quality, bool hardware,
         double keptSeconds, CancellationToken ct = default)

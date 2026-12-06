@@ -11,7 +11,7 @@ public sealed record SaveProgress(SaveStage Stage, double Fraction, string Messa
 /// <see cref="Mode"/> defaults to Copy: the edit is saved beside the original and the original is left alone.
 /// </summary>
 public sealed record SaveRequest(string Source, SaveKind Kind, IReadOnlyList<Piece>? Keep = null, int Quality = 60, bool Hardware = true,
-    SaveMode Mode = SaveMode.Copy);
+    SaveMode Mode = SaveMode.Copy, bool Social = false);
 
 /// <summary>
 /// Runs a save from start to finish: write a temporary file next to the original and check it. Then, by mode:
@@ -28,6 +28,7 @@ public sealed class Saver
     public async Task<SwapResult> RunAsync(SaveRequest request, IReadOnlyList<double>? keyframes,
         IProgress<SaveProgress>? progress, CancellationToken ct, Func<Task>? beforeReplace = null)
     {
+        if (request.Social) request = request with { Mode = SaveMode.Copy };
         var source = request.Source;
         if (!File.Exists(source)) throw new FileNotFoundException("The video is no longer there.", source);
         var info = await _tools.ProbeAsync(source, ct);
@@ -36,7 +37,7 @@ public sealed class Saver
         var dir = Path.GetDirectoryName(source)!;
         var stem = Path.GetFileNameWithoutExtension(source);
         bool compress = request.Kind is SaveKind.Compress or SaveKind.CutAndCompress;
-        string ext = compress ? MediaTools.CompressedExtension(source) : Path.GetExtension(source);
+        string ext = compress && !request.Social ? MediaTools.CompressedExtension(source) : Path.GetExtension(source);
         string temp = Path.Combine(dir, "." + stem + ".screenbox-trim" + ext);
         // Cut and compress: the lossless cut goes to its own hidden file first, then that is compressed into temp
         string cutTemp = Path.Combine(dir, "." + stem + ".screenbox-trim-cut" + Path.GetExtension(source));
@@ -81,14 +82,20 @@ public sealed class Saver
                 var (cutOk, cutMessage) = await _tools.VerifyAsync(cutTemp, expected, Math.Max(1.5, expected * 0.01), ct);
                 if (!cutOk) throw new InvalidDataException(cutMessage + " Your original was not changed.");
                 var packProgress = new Progress<double>(f => progress?.Report(new SaveProgress(SaveStage.Working, cutShare + f * (1 - cutShare), "Compressing")));
-                await _tools.CompressAsync(cutTemp, request.Quality, temp, expected, request.Hardware, packProgress, ct);
+                if (request.Social)
+                    await _tools.CompressSocialAsync(cutTemp, temp, await _tools.ProbeAsync(cutTemp, ct), request.Hardware, packProgress, ct);
+                else
+                    await _tools.CompressAsync(cutTemp, request.Quality, temp, expected, request.Hardware, packProgress, ct);
                 try { File.Delete(cutTemp); } catch { }
             }
             else
             {
                 expected = info.Duration;
                 var p = new Progress<double>(f => progress?.Report(new SaveProgress(SaveStage.Working, f, "Compressing")));
-                await _tools.CompressAsync(source, request.Quality, temp, info.Duration, request.Hardware, p, ct);
+                if (request.Social)
+                    await _tools.CompressSocialAsync(source, temp, info, request.Hardware, p, ct);
+                else
+                    await _tools.CompressAsync(source, request.Quality, temp, info.Duration, request.Hardware, p, ct);
             }
 
             ct.ThrowIfCancellationRequested();

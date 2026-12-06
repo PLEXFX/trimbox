@@ -7,6 +7,49 @@ bool diagnosticsOnly = args.Length > 0 && args[0] == "diagnostics";
 var tools = logicOnly || diagnosticsOnly ? null! : MediaTools.Locate(args[0]);
 var work = logicOnly ? "" : args[1];
 
+// Social preset checks: EngineCheck <tools> <work> social
+if (args.Length >= 3 && args[2] == "social")
+{
+    string source = Path.Combine(work, "src.mp4");
+    var sourceInfo = await tools.ProbeAsync(source);
+    var original = new FileInfo(source);
+    var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(source)));
+    if (original.Length <= MediaTools.SocialMaxBytes || sourceInfo.FrameRate < 50 || !sourceInfo.HasAudio)
+        throw new InvalidDataException("Test needs a >20 MB, high-frame-rate MP4 with audio.");
+
+    var saver = new Saver(tools);
+    var gpu = await tools.HasHardwareHevcAsync();
+    foreach (bool hardware in gpu ? new[] { true, false } : new[] { false })
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = await saver.RunAsync(new SaveRequest(source, SaveKind.Compress, Hardware: hardware,
+            Mode: SaveMode.Replace, Social: true), null, null, CancellationToken.None);
+        var output = await tools.ProbeAsync(result.NewPath);
+        CheckSocial(result, output, sourceInfo.Duration);
+        Console.WriteLine($"PASS Social whole clip ({(hardware ? "GPU requested" : "CPU")}): {output.SizeBytes} bytes, {output.FrameRate} FPS, {sw.Elapsed.TotalSeconds:0.0}s");
+    }
+
+    var sourceKeys = await tools.KeyframesAsync(source);
+    var keep = new[] { new Piece(0, 4), new Piece(8, 12) };
+    var cut = await saver.RunAsync(new SaveRequest(source, SaveKind.CutAndCompress, keep, Hardware: gpu, Social: true),
+        sourceKeys, null, CancellationToken.None);
+    CheckSocial(cut, await tools.ProbeAsync(cut.NewPath), Saver.SnapRanges(keep, sourceKeys, sourceInfo.Duration).Sum(x => x.Length));
+    Console.WriteLine("PASS Social multi-cut");
+    if (hash != Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(source))))
+        throw new InvalidDataException("The original was changed.");
+    Console.WriteLine("PASS original unchanged");
+    return 0;
+
+    void CheckSocial(SwapResult result, MediaInfo output, double duration)
+    {
+        if (result.Mode != SaveMode.Copy || !Path.GetExtension(result.NewPath).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+            output.VideoCodec != sourceInfo.VideoCodec || output.Width != sourceInfo.Width || output.Height != sourceInfo.Height || !output.HasAudio ||
+            Math.Abs(output.FrameRate - 30) > 0.01 || Math.Abs(output.Duration - duration) > 1 ||
+            output.SizeBytes <= 0 || output.SizeBytes >= MediaTools.SocialMaxBytes)
+            throw new InvalidDataException($"Unexpected Social export: {output}");
+    }
+}
+
 // Real-file mode: EngineCheck <tools> <work> real <copy-of-a-video>
 // Reports estimate time and accuracy and an SSIM quality score for several slider positions. Reads the file only.
 if (args.Length >= 4 && args[2] == "real")
@@ -55,7 +98,7 @@ if (!logicOnly)
     File.WriteAllText(legacy, "Earlier crash preserved\n");
     string session;
     var writeWatch = System.Diagnostics.Stopwatch.StartNew();
-    using (var log = new ScreenboxTrim.DiagnosticLog(logWork, "regression-build"))
+    using (var log = new ScreenboxTrim.DiagnosticLog(logWork, "regression-build", toDisk: true))
     {
         session = log.FilePath!;
         Check("diagnostics are active without an environment switch", File.Exists(session));
@@ -76,9 +119,9 @@ if (!logicOnly)
     }
     Check("clean shutdown is recorded", File.ReadLines(session).Last().Contains("session.end"));
     long originalLength = new FileInfo(session).Length;
-    using (var another = new ScreenboxTrim.DiagnosticLog(logWork, "second-build"))
+    using (var another = new ScreenboxTrim.DiagnosticLog(logWork, "second-build", toDisk: true))
         Check("new launch uses a separate session log", another.FilePath != session && new FileInfo(session).Length == originalLength);
-    using (var split = new ScreenboxTrim.DiagnosticLog(Path.Combine(logWork, "parts"), "part-test", 512))
+    using (var split = new ScreenboxTrim.DiagnosticLog(Path.Combine(logWork, "parts"), "part-test", toDisk: true, partLimit: 512))
     {
         var first = split.FilePath!;
         for (int i = 0; i < 8; i++) split.Write("part", new string('x', 512));
@@ -87,7 +130,7 @@ if (!logicOnly)
     string blocked = Path.Combine(logWork, "not-a-directory");
     File.WriteAllText(blocked, "fixture");
     bool survived = true;
-    try { using var log = new ScreenboxTrim.DiagnosticLog(blocked, "unwritable-test"); log.Write("test", "write"); log.Exception("test", new IOException("fixture")); }
+    try { using var log = new ScreenboxTrim.DiagnosticLog(blocked, "unwritable-test", toDisk: true); log.Write("test", "write"); log.Exception("test", new IOException("fixture")); }
     catch { survived = false; }
     Check("unwritable logs cannot crash the app", survived);
     Console.WriteLine("Diagnostic checks and flushed writes: " + writeWatch.ElapsedMilliseconds + " ms");

@@ -127,7 +127,7 @@ public sealed partial class MainWindow
             DefaultButton = ContentDialogButton.Primary,
             RequestedTheme = ElementTheme.Dark,
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await ShowLitDialogAsync(dialog) != ContentDialogResult.Primary) return;
         int value = double.IsNaN(box.Value) ? (int)Math.Round(slider.Value) : (int)Math.Round(box.Value);
         SetArrowStep(true, value);
     }
