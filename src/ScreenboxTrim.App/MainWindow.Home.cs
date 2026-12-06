@@ -67,6 +67,29 @@ public sealed partial class MainWindow
 
     private void SaveSettingsSoon() => _saveSoon.Restart();
 
+    /// <summary>"Beta" (or "Alpha") from the version's prerelease part; empty for a full release, so the label goes away by itself.</summary>
+    private static readonly string StageLabel = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion switch
+    {
+        string v when v.Contains("-beta", StringComparison.OrdinalIgnoreCase) => "Beta",
+        string v when v.Contains("-alpha", StringComparison.OrdinalIgnoreCase) => "Alpha",
+        _ => "",
+    };
+
+    /// <summary>The title bar's app name, with the release stage after it in small, faded text (a video's name never gets it).</summary>
+    private void ShowAppTitle()
+    {
+        TitleText.Inlines.Clear();
+        TitleText.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "Trimbox" });
+        if (StageLabel.Length == 0) return;
+        TitleText.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
+        {
+            Text = "  " + StageLabel,
+            FontSize = 12,
+            FontWeight = Microsoft.UI.Text.FontWeights.Normal,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+        });
+    }
+
     /// <summary>
     /// Crash reports and usage counts are off until the person says yes: once on Home ("Send reports" / "No thanks"),
     /// or any time in Settings > Privacy. Builds without keys (source builds) hide both and send nothing.
@@ -315,7 +338,7 @@ public sealed partial class MainWindow
             TitleText.Text = Path.GetFileName(_path);
             SubtitleText.Visibility = Visibility.Collapsed;
         }
-        else { TitleText.Text = "Trimbox"; SubtitleText.Visibility = Visibility.Collapsed; }
+        else { ShowAppTitle(); SubtitleText.Visibility = Visibility.Collapsed; }
         var bar = AppWindow.TitleBar;
         bar.ButtonForegroundColor = Colors.White;
         bar.ButtonHoverForegroundColor = Colors.White;

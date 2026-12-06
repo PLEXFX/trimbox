@@ -516,7 +516,18 @@ public sealed partial class MainWindow
             await Task.Delay(300);
             App.Event("test.toast_home", $"bottom={Toast.Margin.Bottom}");
             App.Event("test.scrub", Telemetry.Scrub($@"Could not open C:\Users\{Environment.UserName}\Videos\My clip.mp4 or \\server\share\a.mkv from https://example.com/watch?v=1 for {Environment.UserName}"));
-            App.Event("test.telemetry", $"available={Telemetry.Available}; on={Telemetry.IsOn}; notice={ReportsNotice.IsOpen}; privacyCard={PrivacyCard.Visibility}; title={Title}; dataDir={Path.GetFileName(App.DataDir)}");
+            var titleShot = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+            await titleShot.RenderAsync(TitleDrag);
+            var px = await titleShot.GetPixelsAsync();
+            using (var stream = File.Create(Path.Combine(App.DataDir, "title.png")).AsRandomAccessStream())
+            {
+                var enc = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, stream);
+                enc.SetPixelData(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied,
+                    (uint)titleShot.PixelWidth, (uint)titleShot.PixelHeight, 96, 96, System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray(px));
+                await enc.FlushAsync();
+            }
+            App.Event("test.title", string.Join(" | ", TitleText.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(r => $"'{r.Text}' {r.FontSize}")));
+            App.Event("test.telemetry",$"available={Telemetry.Available}; on={Telemetry.IsOn}; notice={ReportsNotice.IsOpen}; privacyCard={PrivacyCard.Visibility}; title={Title}; dataDir={Path.GetFileName(App.DataDir)}");
         }
         catch (Exception ex) { App.Log("back test", ex); }
     }

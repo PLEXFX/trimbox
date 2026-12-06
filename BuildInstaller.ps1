@@ -48,7 +48,7 @@ $packArgs = @(
     '--runtime', 'win-x64', '--icon', 'src/ScreenboxTrim.App/ScreenboxTrim.ico',
     '--shortcuts', 'StartMenuRoot', '--framework', 'vcredist143-x64', '--outputDir', $OutputDirectory
 )
-$changelog = Get-Content -Raw -LiteralPath 'CHANGELOG.md'
+$changelog = Get-Content -Raw -Encoding UTF8 -LiteralPath 'CHANGELOG.md' # Windows PowerShell would read it as ANSI and garble arrows
 $heading = "(?m)^##\s+" + [regex]::Escape($version) + "\s+[^\r\n]+\r?\n"
 $entry = [regex]::Match($changelog, $heading + '([\s\S]*?)(?=^##\s|\z)')
 if ($entry.Success) {
