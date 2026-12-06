@@ -11,7 +11,7 @@ public readonly record struct Piece(double Start, double End)
 }
 
 public sealed record MediaInfo(double Duration, int Width, int Height, string VideoCodec, long SizeBytes,
-    double VideoBitrate = 0, double AudioBitrate = 0, bool HasAudio = false);
+    double VideoBitrate = 0, double AudioBitrate = 0, bool HasAudio = false, double FrameRate = 0);
 
 /// <summary>Runs ffmpeg and ffprobe: lossless multi-cut, HEVC compression, probing and checking.</summary>
 public sealed class MediaTools
@@ -47,7 +47,7 @@ public sealed class MediaTools
     {
         var (_, output, _) = await RunAsync(Ffprobe,
             new[] { "-v", "error",
-                    "-show_entries", "stream=codec_type,codec_name,width,height,bit_rate:format=duration,size,bit_rate",
+                    "-show_entries", "stream=codec_type,codec_name,width,height,bit_rate,avg_frame_rate,r_frame_rate:format=duration,size,bit_rate",
                     "-of", "json", path }, ct);
         using var doc = System.Text.Json.JsonDocument.Parse(output);
         var root = doc.RootElement;
@@ -61,7 +61,17 @@ public sealed class MediaTools
             }
             return 0;
         }
-        string vcodec = ""; int w = 0, h = 0; double vbr = 0, abr = 0; bool hasAudio = false, haveVideo = false;
+        // "30000/1001" or "25/1"; 0/0 means unknown
+        static double Rate(System.Text.Json.JsonElement e, string name)
+        {
+            if (!e.TryGetProperty(name, out var v) || v.ValueKind != System.Text.Json.JsonValueKind.String) return 0;
+            var parts = (v.GetString() ?? "").Split('/');
+            if (parts.Length == 2 &&
+                double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var n) &&
+                double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d > 0 && n > 0) return n / d;
+            return 0;
+        }
+        string vcodec = ""; int w = 0, h = 0; double vbr = 0, abr = 0, fps = 0; bool hasAudio = false, haveVideo = false;
         if (root.TryGetProperty("streams", out var streams))
             foreach (var s in streams.EnumerateArray())
             {
@@ -71,6 +81,7 @@ public sealed class MediaTools
                     haveVideo = true;
                     vcodec = s.TryGetProperty("codec_name", out var c) ? c.GetString() ?? "" : "";
                     w = (int)Num(s, "width"); h = (int)Num(s, "height"); vbr = Num(s, "bit_rate");
+                    fps = Rate(s, "avg_frame_rate"); if (fps <= 0) fps = Rate(s, "r_frame_rate");
                 }
                 else if (type == "audio" && !hasAudio)
                 {
@@ -80,7 +91,7 @@ public sealed class MediaTools
         double dur = 0, size = 0, fbr = 0;
         if (root.TryGetProperty("format", out var fmt)) { dur = Num(fmt, "duration"); size = Num(fmt, "size"); fbr = Num(fmt, "bit_rate"); }
         if (vbr <= 0 && fbr > 0) vbr = Math.Max(0, fbr - (hasAudio ? (abr > 0 ? abr : 128_000) : 0));
-        return new MediaInfo(dur, w, h, vcodec, (long)size, vbr, abr, hasAudio);
+        return new MediaInfo(dur, w, h, vcodec, (long)size, vbr, abr, hasAudio, fps);
     }
 
     /// <summary>Times (seconds) of every keyframe in the first video stream. Reads packets only, no decoding.</summary>

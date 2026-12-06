@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1-beta1 - 2026-12-06
+
+- Choose how far the Left and Right arrows skip: 5 seconds as before, or 1, 3, 5 or any number of frames (1 to 60). Set it with a slider or a number box in Settings > Playback, or from the player's More menu under Arrow key step. Both stay in sync.
+- The one-frame-back key now uses the video's real frame rate.
+
 ## 0.2.0-beta1 - 2026-12-05
 
 - The app is now called Trimbox. Settings and logs move to the new folder automatically.

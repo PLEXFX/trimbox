@@ -1161,8 +1161,8 @@ public sealed partial class MainWindow : Window
             case VirtualKey.P when !shift && !ctrl:
                 if (_path != null) { TogglePlay(); ShowBadge(_mp != null && _mp.IsPlaying ? "" : ""); }
                 break;
-            case VirtualKey.Left when !onSlider: SeekBy(ctrl ? -30 : shift ? -1 : -5); break;
-            case VirtualKey.Right when !onSlider: SeekBy(ctrl ? 30 : shift ? 1 : 5); break;
+            case VirtualKey.Left when !onSlider: ArrowSeek(-1, ctrl, shift); break;
+            case VirtualKey.Right when !onSlider: ArrowSeek(1, ctrl, shift); break;
             case VirtualKey.J: SeekBy(-10); break;
             case VirtualKey.L: SeekBy(10); break;
             case VirtualKey.Up when !onSlider:
@@ -1222,7 +1222,7 @@ public sealed partial class MainWindow : Window
         else
         {
             if (_mp.IsPlaying) PauseForJump();
-            SeekToSeconds(_currentSec - 1.0 / 25);
+            SeekToSeconds((Math.Floor(_currentSec * Fps() + 0.0001) - 1 + 0.5) / Fps());
         }
     }
 
@@ -1304,6 +1304,7 @@ public sealed partial class MainWindow : Window
             speed.Items.Add(item);
         }
         menu.Items.Add(speed);
+        menu.Items.Add(BuildArrowStepMenu());
 
         var aspect = new MenuFlyoutSubItem { Text = "Aspect ratio", Icon = new FontIcon { Glyph = "" }, IsEnabled = has };
         foreach (var (label, value) in new[] { ("Fit", (string)null), ("16:9", "16:9"), ("4:3", "4:3"), ("21:9", "21:9"), ("1:1", "1:1") })

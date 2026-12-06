@@ -52,6 +52,7 @@ public sealed partial class MainWindow
             _settings.DefaultSpeed = DefaultSpeeds[SpeedCombo.SelectedIndex];
             SaveSettingsSoon();
         };
+        WireArrowStep();
         ChangeFolderButton.Click += async (_, _) => await PickRecentFolderAsync();
         VideosFolderButton.Click += async (_, _) => await PickRecentFolderAsync(addToLibrary: true);
         VideosAddFolderButton.Click += async (_, _) => await PickRecentFolderAsync(addToLibrary: true);
@@ -287,6 +288,7 @@ public sealed partial class MainWindow
         HoverPreviewToggle.IsOn = _settings.HoverPreview;
         ReplaceToggle.IsOn = _settings.ReplaceOriginal;
         SubtitlesToggle.IsOn = _settings.SubtitlesOn;
+        ShowArrowStepValues();
         ReportsToggle.IsOn = _settings.ShareReports == true;
         int speed = Array.FindIndex(DefaultSpeeds, s => Math.Abs(s - _settings.DefaultSpeed) < 0.01f);
         SpeedCombo.SelectedIndex = speed < 0 ? Array.IndexOf(DefaultSpeeds, 1f) : speed;

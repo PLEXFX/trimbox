@@ -405,6 +405,27 @@
                                     </StackPanel>
                                     <ComboBox x:Name="SpeedCombo" Grid.Column="2" MinWidth="120" VerticalAlignment="Center" AutomationProperties.Name="Default speed" />
                                 </Grid>
+                                <Grid Style="{StaticResource SettingCard}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <FontIcon Glyph="&#xE72A;" Style="{StaticResource SettingIcon}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="Arrow keys skip by frames" Style="{StaticResource SettingTitle}" />
+                                        <TextBlock Text="Off: the Left and Right arrows skip 5 seconds. On: they step the number of frames set below. Shift keeps 1 second and Ctrl keeps 30 seconds." Style="{StaticResource SettingDescription}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="ArrowFramesToggle" Grid.Column="2" MinWidth="0" OnContent="On" OffContent="Off" AutomationProperties.Name="Arrow keys skip by frames" />
+                                </Grid>
+                                <Grid Style="{StaticResource SettingCard}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <FontIcon Glyph="&#xE7C3;" Style="{StaticResource SettingIcon}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="Frames per arrow press" Style="{StaticResource SettingTitle}" />
+                                        <TextBlock Text="1 steps one frame at a time, 3 or 5 skips that many. Changing it turns frame skipping on. The same setting is in the player's More menu." Style="{StaticResource SettingDescription}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
+                                        <Slider x:Name="ArrowFramesSlider" Width="180" Minimum="1" Maximum="60" StepFrequency="1" SmallChange="1" LargeChange="5" VerticalAlignment="Center" AutomationProperties.Name="Frames per arrow press (slider)" />
+                                        <NumberBox x:Name="ArrowFramesBox" Width="110" Minimum="1" Maximum="60" SmallChange="1" LargeChange="5" SpinButtonPlacementMode="Inline" ValidationMode="InvalidInputOverwritten" VerticalAlignment="Center" AutomationProperties.Name="Frames per arrow press (number)" />
+                                    </StackPanel>
+                                </Grid>
 
                                 <TextBlock Text="Saving" Style="{StaticResource SettingGroup}" />
                                 <Grid Style="{StaticResource SettingCard}">

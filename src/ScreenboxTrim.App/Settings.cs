@@ -42,6 +42,10 @@ public sealed class Settings
     /// <summary>The last choice in the link box: "mp4" (save the video), "mp3" (save the sound) or "play" (play without saving).</summary>
     public string LinkSaveAs { get; set; } = "mp4";
     public float DefaultSpeed { get; set; } = 1f;
+    /// <summary>Left and Right arrows: off skips 5 seconds, on steps ArrowFrames frames (Settings and the player's More menu share this).</summary>
+    public bool ArrowStepFrames { get; set; }
+    /// <summary>How many frames one arrow press steps when ArrowStepFrames is on (1 to 60).</summary>
+    public int ArrowFrames { get; set; } = 1;
     /// <summary>Where each video was left, in milliseconds, newest last.</summary>
     public Dictionary<string, long> Positions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
