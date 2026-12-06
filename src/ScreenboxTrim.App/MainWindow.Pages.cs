@@ -12,27 +12,23 @@ public sealed partial class MainWindow
 {
     private void WirePages()
     {
-        HomeVideosButton.Click += (_, _) => SelectNav("videos", animate: true);
-        HomeMusicButton.Click += (_, _) => SelectNav("music", animate: true);
-        // The bottom card's lit edge on the page buttons (Open files and the folder buttons, Thomas 2026-11-18; the
-        // other Home buttons sit in the same row, so they match)
-        AddButtonEdge(OpenFilesButton, HomePage);
-        AddButtonEdge(OpenFolderButton, HomePage);
-        AddButtonEdge(HomeVideosButton, HomePage);
-        AddButtonEdge(HomeMusicButton, HomePage);
+        // The bottom card's lit edge on the page buttons (Open file(s) and the folder buttons, Thomas 2026-11-18)
+        AddButtonEdge(OpenSplit, HomePage);
         AddButtonEdge(HomeWelcomeOpenButton, HomePage);
         AddButtonEdge(VideosFolderButton, VideosPage);
         AddButtonEdge(VideosAddFolderButton, VideosPage);
+        AddButtonEdge(VideoFoldersBack, VideosPage);
         AddButtonEdge(MusicFolderButton, MusicPage);
         AddButtonEdge(MusicAddFolderButton, MusicPage);
-        FolderChips.SizeChanged += (_, _) => PlaceChipHighlight(false);
         WireSearch();
         StartPagesTest();
+        StartPaneTest();
+        StartLinkTest();
     }
 
     private void AddButtonEdge(FrameworkElement button, FrameworkElement page)
     {
-        try { AddEdge(new RevealEdge(button, 4f, 100f, 0x66, () => PagesShowing() && page.Visibility == Visibility.Visible)); }
+        try { AddEdge(new RevealEdge(button, 4f, 50f, 0x88, () => PagesShowing() && page.Visibility == Visibility.Visible)); }
         catch (Exception ex) { App.Log("reveal button", ex); }
     }
 
@@ -60,29 +56,6 @@ public sealed partial class MainWindow
         catch (Exception ex) { App.Log("open from card", ex); _openFrom = null; }
         try { open(); }
         finally { _openFrom = null; }
-    }
-
-    // ---------- Videos: the folder chips ----------
-
-    private int _chipMotion;
-
-    /// <summary>The accent fill sits behind the picked folder chip and slides to a newly picked one (167 ms).</summary>
-    private void PlaceChipHighlight(bool animate)
-    {
-        var chip = FolderChips.Children.OfType<Button>().FirstOrDefault(IsPickedChip);
-        if (chip == null || chip.ActualWidth <= 0) { ChipHighlight.Opacity = 0; return; }
-        var shift = (TranslateTransform)ChipHighlight.RenderTransform;
-        double x = chip.TransformToVisual(FolderChips).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
-        double w = chip.ActualWidth;
-        ChipHighlight.Height = chip.ActualHeight;
-        int id = ++_chipMotion;
-        if (!animate || ChipHighlight.Opacity == 0 || double.IsNaN(ChipHighlight.Width) || !_uiSettings.AnimationsEnabled)
-        {
-            shift.X = x; ChipHighlight.Width = w; ChipHighlight.Opacity = 1;
-            return;
-        }
-        double fromX = shift.X, fromW = ChipHighlight.Width;
-        Motion.Drive(167, p => { shift.X = fromX + (x - fromX) * p; ChipHighlight.Width = fromW + (w - fromW) * p; }, stillWanted: () => id == _chipMotion);
     }
 
     // ---------- Videos: folding a folder's group ----------

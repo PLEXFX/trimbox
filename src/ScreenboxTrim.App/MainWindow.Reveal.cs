@@ -25,8 +25,8 @@ public sealed partial class MainWindow
     {
         try
         {
-            // First guesses for the bottom card, to compare with Screenbox side by side: reach 140, centre #8C
-            AddEdge(new RevealEdge(MiniBar, 8f, 140f, 0x8C, () => _mini));
+            // Reach halved (Thomas, 2026-11-27, Spec v10): 70 px on the bottom card, menus and notices, 60 on Settings cards, 50 on video cards and page buttons
+            AddEdge(new RevealEdge(MiniBar, 8f, 70f, 0xA8, () => _mini));
             // Screenbox's card shadow: ThemeShadow lifted 32 px (PlayerPage.xaml MiniPlayer state). It sits on
             // MiniBarShadow, a click-through layer behind the card: lifting MiniBar itself broke every click on it.
             MiniBarShadow.Shadow = new ThemeShadow();
@@ -34,14 +34,13 @@ public sealed partial class MainWindow
             MiniBarShadow.RenderTransform = new TranslateTransform();
             MiniBar.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => MiniBarShadow.Visibility = MiniBar.Visibility);
             MiniBar.RegisterPropertyChangedCallback(FrameworkElement.MarginProperty, (_, _) => MiniBarShadow.Margin = MiniBar.Margin);
-            // The Continue card's picture, every Settings card and notices
-            AddEdge(new RevealEdge(ContinueThumbButton, 8f, 140f, 0x66, PagesShowing));
-            foreach (var item in MenuItems().OfType<NavigationViewItem>())
-                AddEdge(new RevealEdge(item, 4f, 120f, 0x66, PagesShowing));
-            var cardStyle = (Style)Root.Resources["SettingCard"];
-            foreach (var card in SettingsContent.Children.OfType<Grid>().Where(g => g.Style == cardStyle))
-                AddEdge(new RevealEdge(card, 4f, 120f, 0x66, PagesShowing));
-            AddEdge(new RevealEdge(Toast, 8f, 140f, 0x8C));
+            // Every Settings card and notices
+            // Brighter, whiter light on cards and Settings cards (Thomas, 2026-11-27): centre 0xD0 (was 0x66, then 0xB0)
+            foreach (var card in _settingsCards)
+                AddEdge(new RevealEdge(card, 4f, 60f, 0xD0, PagesShowing));
+            AddEdge(new RevealEdge(Toast, 8f, 70f, 0xA8));
+            // The "make Trimbox your default player" notice on Home
+            AddEdge(new RevealEdge(DefaultPlayerNotice, 6f, 70f, 0xA8, () => PagesShowing() && HomePage.Visibility == Visibility.Visible && DefaultPlayerNotice.IsOpen));
             LightPopup(CompressFlyout);
             // Handled moves too: sliders and buttons keep their pointer events
             Root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnRevealPointer), true);
@@ -59,7 +58,7 @@ public sealed partial class MainWindow
     private void AddCardEdge(FrameworkElement card, float corner = 6f)
     {
         RevealEdge edge = null;
-        try { edge = new RevealEdge(card, corner, 100f, 0x66, PagesShowing); }
+        try { edge = new RevealEdge(card, corner, 50f, 0xD0, PagesShowing); }
         catch (Exception ex) { App.Log("reveal card", ex); return; }
         card.Loaded += (_, _) => AddEdge(edge);
         card.Unloaded += (_, _) => { edge.Light(false, false); _edges.Remove(edge); };
@@ -80,7 +79,7 @@ public sealed partial class MainWindow
                 {
                     var presenter = FindPresenter(popup.Child);
                     if (presenter == null || _edges.Any(e => e.Element == presenter)) continue;
-                    var edge = new RevealEdge(presenter, (float)presenter.CornerRadius.TopLeft, 140f, 0x8C);
+                    var edge = new RevealEdge(presenter, (float)presenter.CornerRadius.TopLeft, 70f, 0xA8);
                     presenter.AddHandler(UIElement.PointerMovedEvent, handler, true);
                     added.Add(edge);
                     AddEdge(edge);

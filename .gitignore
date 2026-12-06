@@ -7,3 +7,15 @@ obj/
 publish/
 tools/ffmpeg.exe
 tools/ffprobe.exe
+tools/yt-dlp.exe
+
+# Never commit signing keys, secrets or local settings
+*.pfx
+*.p12
+*.pem
+*.key
+*.snk
+.env
+.env.*
+*.secrets.json
+settings.json

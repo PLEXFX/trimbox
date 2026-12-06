@@ -16,7 +16,7 @@ internal static class AppIdentity
 {
     /// <summary>Stays the same through the Trimbox rename, so Windows keeps recognising the app.</summary>
     public const string Id = "PLEXFX.Trimbox";
-    private const string DisplayName = "Screenbox Trim";
+    private const string DisplayName = "Trimbox";
 
     [DllImport("shell32.dll", PreserveSig = false)]
     private static extern void SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string appId);

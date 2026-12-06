@@ -81,7 +81,15 @@ public static class Motion
         return a;
     }
 
-    public enum Curve { EaseOut, EaseIn, Linear, CubicOut }
+    /// <summary>The left menu's own curve (WinUI SplitView: KeySpline 0,0.35 0.15,1), for anything that moves with the menu.</summary>
+    public static DoubleAnimationUsingKeyFrames PaneCurve(DependencyObject target, string property, double from, double to, int ms, int delayMs = 0)
+    {
+        var a = Anim(target, property, from, to, ms, delayMs);
+        ((SplineDoubleKeyFrame)a.KeyFrames[^1]).KeySpline = new KeySpline { ControlPoint1 = new Point(0, 0.35), ControlPoint2 = new Point(0.15, 1) };
+        return a;
+    }
+
+    public enum Curve { EaseOut, EaseIn, Linear, CubicOut, Pane }
 
     /// <summary>One value moving from one number to another.</summary>
     public sealed record Tween(DependencyObject Target, string Property, double From, double To, int Ms, Curve Curve = Curve.EaseOut, int DelayMs = 0);
@@ -101,6 +109,7 @@ public static class Motion
             Curve.EaseIn => EaseIn(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
             Curve.Linear => Linear(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
             Curve.CubicOut => CubicOut(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
+            Curve.Pane => PaneCurve(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
             _ => Anim(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
         })).ToArray();
         return PlayThen(() =>

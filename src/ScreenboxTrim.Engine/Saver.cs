@@ -1,6 +1,7 @@
 namespace ScreenboxTrim.Engine;
 
-public enum SaveKind { Cut, Compress }
+/// <summary>CutAndCompress: the kept parts, compressed, as one new file in one step (Thomas, 2026-12-05, Spec v11).</summary>
+public enum SaveKind { Cut, Compress, CutAndCompress }
 public enum SaveStage { Working, Checking, Replacing, Saving }
 
 public sealed record SaveProgress(SaveStage Stage, double Fraction, string Message);
@@ -34,8 +35,11 @@ public sealed class Saver
 
         var dir = Path.GetDirectoryName(source)!;
         var stem = Path.GetFileNameWithoutExtension(source);
-        string ext = request.Kind == SaveKind.Compress ? MediaTools.CompressedExtension(source) : Path.GetExtension(source);
+        bool compress = request.Kind is SaveKind.Compress or SaveKind.CutAndCompress;
+        string ext = compress ? MediaTools.CompressedExtension(source) : Path.GetExtension(source);
         string temp = Path.Combine(dir, "." + stem + ".screenbox-trim" + ext);
+        // Cut and compress: the lossless cut goes to its own hidden file first, then that is compressed into temp
+        string cutTemp = Path.Combine(dir, "." + stem + ".screenbox-trim-cut" + Path.GetExtension(source));
         string target = request.Mode == SaveMode.Copy ? FileSwap.CopyName(source, ext) : Path.Combine(dir, stem + ext);
 
         // A different extension means a new file name; never overwrite or recycle a file that is already there.
@@ -52,8 +56,10 @@ public sealed class Saver
         try
         {
             var free = new DriveInfo(Path.GetPathRoot(dir)!).AvailableFreeSpace;
-            if (free < srcSize + 64L * 1024 * 1024)
-                throw new IOException($"There is not enough free space next to the video (about {srcSize / 1_000_000} MB needed).");
+            // Cut and compress holds the cut and the compressed file at once, so it needs room for both
+            long needed = (request.Kind == SaveKind.CutAndCompress ? 2 * srcSize : srcSize) + 64L * 1024 * 1024;
+            if (free < needed)
+                throw new IOException($"There is not enough free space next to the video (about {needed / 1_000_000} MB needed).");
 
             double expected;
             if (request.Kind == SaveKind.Cut)
@@ -62,6 +68,21 @@ public sealed class Saver
                 expected = ranges.Sum(r => r.Length);
                 var p = new Progress<double>(f => progress?.Report(new SaveProgress(SaveStage.Working, f, "Cutting")));
                 await _tools.CutAsync(source, ranges, temp, p, ct);
+            }
+            else if (request.Kind == SaveKind.CutAndCompress)
+            {
+                // One bar for both: the cut is a fast stream copy (first 10%), the compress is the long part
+                const double cutShare = 0.1;
+                var ranges = SnapRanges(request.Keep ?? throw new ArgumentException("Nothing to keep."), keyframes, info.Duration);
+                expected = ranges.Sum(r => r.Length);
+                var cutProgress = new Progress<double>(f => progress?.Report(new SaveProgress(SaveStage.Working, f * cutShare, "Cutting")));
+                await _tools.CutAsync(source, ranges, cutTemp, cutProgress, ct);
+                ct.ThrowIfCancellationRequested();
+                var (cutOk, cutMessage) = await _tools.VerifyAsync(cutTemp, expected, Math.Max(1.5, expected * 0.01), ct);
+                if (!cutOk) throw new InvalidDataException(cutMessage + " Your original was not changed.");
+                var packProgress = new Progress<double>(f => progress?.Report(new SaveProgress(SaveStage.Working, cutShare + f * (1 - cutShare), "Compressing")));
+                await _tools.CompressAsync(cutTemp, request.Quality, temp, expected, request.Hardware, packProgress, ct);
+                try { File.Delete(cutTemp); } catch { }
             }
             else
             {
@@ -72,7 +93,7 @@ public sealed class Saver
 
             ct.ThrowIfCancellationRequested();
             progress?.Report(new SaveProgress(SaveStage.Checking, 1, "Checking the new file"));
-            var tolerance = request.Kind == SaveKind.Cut ? Math.Max(1.5, expected * 0.01) : Math.Max(1.0, expected * 0.005);
+            var tolerance = request.Kind != SaveKind.Compress ? Math.Max(1.5, expected * 0.01) : Math.Max(1.0, expected * 0.005);
             var (ok, message) = await _tools.VerifyAsync(temp, expected, tolerance, ct);
             if (!ok) throw new InvalidDataException(message + " Your original was not changed.");
 
@@ -91,6 +112,7 @@ public sealed class Saver
         catch
         {
             try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            try { if (File.Exists(cutTemp)) File.Delete(cutTemp); } catch { }
             throw;
         }
     }

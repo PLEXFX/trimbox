@@ -7,16 +7,13 @@ namespace ScreenboxTrim;
 
 // The bottom player, like Screenbox's, and the motion between it and the full player.
 //
-// Screenbox's motion, copied from its NavigationViewEx (Screenbox by huynhsontung, GPL-3.0): only the page area
-// moves, the left menu does not. Opening the player, the page slides up out of the window (250 ms ease-in) and
-// fades (167 ms) while the menu simply hides. Going back, the player becomes the bottom card at once, the page
-// slides down (Screenbox: 400 ms from the top; here 250 ms from 80 px above, Thomas's pick) and fades in, the
-// menu's icons slide in and the menu button fades in. The card itself rises from the bottom edge. Opening from the
-// card, the video grows out of the card's picture.
+// Opening a clip slides away the page while the player appears. Going back moves only the page and bottom
+// player. The video stays visible in the bottom card and grows back out of it when expanded.
 public sealed partial class MainWindow
 {
     private const double MiniVideoWidth = 160, MiniBarHeight = 128, MiniBarGap = 12, MiniBarBottom = 10;
     private bool _mini;
+    private int _paneMotion;
     private bool _settingMini, _miniSeekDragging;
     private int _shellMotion;
 
@@ -43,9 +40,9 @@ public sealed partial class MainWindow
         MiniSeek.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => { if (_mini) { _miniSeekDragging = true; BeginScrub(); } }), true);
         MiniSeek.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => EndMiniSeek()), true);
         MiniSeek.PointerCaptureLost += (_, _) => EndMiniSeek();
-        Nav.DisplayModeChanged += (_, _) => PlaceMiniBar();
-        Nav.PaneOpening += (_, _) => PlaceMiniBar(true);
-        Nav.PaneClosing += (_, _) => PlaceMiniBar(false);
+        Nav.DisplayModeChanged += (_, _) => MovePaneContent(Nav.IsPaneOpen);
+        Nav.PaneOpening += (_, _) => MovePaneContent(true);
+        Nav.PaneClosing += (_, _) => MovePaneContent(false);
         Root.SizeChanged += (_, _) => UpdateMiniLayout();
     }
 
@@ -57,7 +54,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// The X: the bar and its video drop out of the window and fade (200 ms ease-in, the way Screenbox hides its
+    /// The X: the bar and its video drop out of the window and fade (165 ms ease-in, the way Screenbox hides its
     /// player), then the video closes. The sound stops at once. The last frame of the motion and the close happen
     /// together, so nothing flickers back.
     /// </summary>
@@ -76,12 +73,12 @@ public sealed partial class MainWindow
                     MiniBar.Visibility = Visibility.Collapsed;
                     VideoHost.Opacity = 0;
                 },
-                Motion.EaseIn(MiniBar.RenderTransform, "Y", 0, drop, 200),
-                Motion.EaseIn(MiniBarShadow.RenderTransform, "Y", 0, drop, 200),
-                Motion.EaseIn(VideoHost.RenderTransform, "Y", 0, drop, 200),
-                Motion.Linear(MiniBar, "Opacity", 1, 0, 200),
-                Motion.Linear(MiniBarShadow, "Opacity", 1, 0, 200),
-                Motion.Linear(VideoHost, "Opacity", 1, 0, 200));
+                Motion.EaseIn(MiniBar.RenderTransform, "Y", 0, drop, 165),
+                Motion.EaseIn(MiniBarShadow.RenderTransform, "Y", 0, drop, 165),
+                Motion.EaseIn(VideoHost.RenderTransform, "Y", 0, drop, 165),
+                Motion.Linear(MiniBar, "Opacity", 1, 0, 165),
+                Motion.Linear(MiniBarShadow, "Opacity", 1, 0, 165),
+                Motion.Linear(VideoHost, "Opacity", 1, 0, 165));
             }
             await CloseVideoAsync();
         }
@@ -100,12 +97,14 @@ public sealed partial class MainWindow
         };
         MiniBar.Margin = new Thickness(pane + MiniBarGap, 0, MiniBarGap, MiniBarBottom);
         if (_mini) PlaceVideo(true);
+        UpdateMiniLayout();
     }
 
     /// <summary>Full window, or the box on the left of the bottom bar (bar border 1 + padding 8).</summary>
     private void PlaceVideo(bool mini)
     {
-        StopVideoGrow();
+        StopVideoBoundsAnimation();
+        if (!mini && VideoHost.RenderTransform is TranslateTransform transform) transform.X = 0;
         if (mini)
         {
             VideoHost.HorizontalAlignment = HorizontalAlignment.Left;
@@ -141,7 +140,7 @@ public sealed partial class MainWindow
     {
         double bottom = 36 + MiniBarHeight + MiniBarBottom;
         HomeContent.Padding = new Thickness(36, 4, 36, bottom);
-        VideoGroups.Padding = new Thickness(36, 4, 36, bottom);
+        VideoDirectoryContent.Padding = new Thickness(36, 4, 36, bottom);
         SettingsContent.Padding = new Thickness(36, 0, 36, bottom);
         MusicContent.Padding = new Thickness(36, 4, 36, bottom);
         SearchContent.Padding = new Thickness(36, 4, 36, bottom);
@@ -170,85 +169,112 @@ public sealed partial class MainWindow
         if (!_settings.KeepPlayingInBar && _mp != null && _mp.IsPlaying) PauseHere();
         RememberCurrentPosition();
         App.Event("player.mini", "keepPlaying=" + _settings.KeepPlayingInBar);
+        bool motion = animate && _uiSettings.AnimationsEnabled;
         _mini = true;
-        ++_shellMotion;
+        int shellMotion = ++_shellMotion;
         Canvas.SetZIndex(Shell, 0);
+        Shell.Opacity = 1;
+        ((TranslateTransform)Shell.RenderTransform).Y = 0;
         Shell.IsHitTestVisible = true;
-        Canvas.SetZIndex(VideoHost, _mini ? 2 : 0);
         Surface.Visibility = ControlsOverlay.Visibility = Visibility.Collapsed;
         OpeningRing.Visibility = Visibility.Collapsed;
         HideOsd();
         HideBadge();
         Shell.Visibility = Visibility.Visible;
-        bool motion = animate && _uiSettings.AnimationsEnabled;
         PlaceMiniBar();
         MiniBar.Visibility = Visibility.Visible;
-        // Like Screenbox, the player becomes the card at once: the video is in the card from the first frame
-        PlaceVideo(true);
-        UpdateMiniLayout();
         UpdatePagePadding();
         UpdateMiniBar();
         UpdatePlayIcon();
         UpdateChrome();
-        // An opening motion cut short leaves the menu hidden; this puts everything back first
         ResetNavParts();
-        // The cards are refreshed after the motion, never during it (rebuilding them cost the first frames)
-        if (!motion) { LoadRecent(); return; }
-        int shellMotion = _shellMotion;
-        // Like Screenbox, only the page moves while the card, with its video, rises from the bottom edge. Thomas
-        // asked for it faster and more polished (2026-11-18): the page drops in from 80 px above (not the whole
-        // window height) over 250 ms and fades in over 200 ms, the card rises in 250 ms, and the clip cards come in
-        // one after another. Start values hold from this frame.
-        double distance = 80;
-        double drop = MiniBarHeight + MiniBarBottom + 8;
+
+        if (!motion)
+        {
+            LoadRecent();
+            return;
+        }
+
+        const int settleMs = 200;
+        const double barOffset = 32;
+        var page = FindNavParts() ? _navContent : Shell;
         var tweens = new List<Motion.Tween>
         {
-            new(TitleBackdrop, "Opacity", 1, 0, 200, Motion.Curve.Linear),
-            new((TranslateTransform)MiniBar.RenderTransform, "Y", drop, 0, 250, Motion.Curve.CubicOut),
-            new((TranslateTransform)MiniBarShadow.RenderTransform, "Y", drop, 0, 250, Motion.Curve.CubicOut),
-            new((TranslateTransform)VideoHost.RenderTransform, "Y", drop, 0, 250, Motion.Curve.CubicOut),
-            new(MiniBar, "Opacity", 0, 1, 150, Motion.Curve.Linear),
-            new(MiniBarShadow, "Opacity", 0, 1, 150, Motion.Curve.Linear),
-            new(VideoHost, "Opacity", 0, 1, 150, Motion.Curve.Linear),
+            new((TranslateTransform)page.RenderTransform, "Y", -20, 0, settleMs, Motion.Curve.CubicOut),
+            new(page, "Opacity", 0, 1, 140, Motion.Curve.Linear),
+            new((TranslateTransform)MiniBar.RenderTransform, "Y", barOffset, 0, settleMs, Motion.Curve.CubicOut),
+            new((TranslateTransform)VideoHost.RenderTransform, "Y", barOffset, 0, settleMs, Motion.Curve.CubicOut),
+            new(MiniBar, "Opacity", 0, 1, 140, Motion.Curve.Linear),
+            new(VideoHost, "Opacity", 0, 1, 140, Motion.Curve.Linear),
         };
-        tweens.AddRange(CardsIn(_page, 60));
-        if (FindNavParts())
+        if (MiniBarShadow.RenderTransform is TranslateTransform shadow)
         {
-            tweens.Add(new((TranslateTransform)_navContent.RenderTransform, "Y", -distance, 0, 250, Motion.Curve.CubicOut));
-            tweens.Add(new(_navContent, "Opacity", 0, 1, 200, Motion.Curve.Linear));
-            if (_navToggle != null) tweens.Add(new(_navToggle, "Opacity", 0, 1, 250, Motion.Curve.Linear));
-            tweens.AddRange(MenuItemsIn());
+            tweens.Add(new(shadow, "Y", barOffset, 0, settleMs, Motion.Curve.CubicOut));
+            tweens.Add(new(MiniBarShadow, "Opacity", 0, 1, 140, Motion.Curve.Linear));
         }
-        else
+
+        App.Event("motion.collapse", $"compact player; ms={settleMs}");
+        MiniBar.IsHitTestVisible = VideoHost.IsHitTestVisible = false;
+        try
         {
-            // Older fallback: the whole page area including the menu
-            tweens.Add(new((TranslateTransform)Shell.RenderTransform, "Y", -distance, 0, 250, Motion.Curve.CubicOut));
-            tweens.Add(new(Shell, "Opacity", 0, 1, 200, Motion.Curve.Linear));
+            await Motion.Run(null, tweens.ToArray());
+            if (shellMotion == _shellMotion && _mini) LoadRecent();
         }
-        await Motion.Run(() =>
+        finally
         {
-            ((TranslateTransform)VideoHost.RenderTransform).Y = 0;
-            // Going back up during the motion: the player has the video again, and the page refreshes next time
-            if (shellMotion != _shellMotion || !_mini) return;
-            LoadRecent();
-        }, tweens.ToArray());
+            MiniBar.IsHitTestVisible = VideoHost.IsHitTestVisible = true;
+        }
     }
 
     /// <summary>
-    /// The left menu's icons come back one after another: each slides in from 24 px left and fades in (250 ms,
-    /// 30 ms apart). Screenbox moves the whole menu 48 px at once; Thomas asked for this to feel more polished.
+    /// The left menu opening or closing. The page itself is moved by the NavigationView's own SplitView (it slides the
+    /// page from its old spot over 200 ms), so the app must not move it as well. It used to, and the two offsets added
+    /// up: for one frame the page jumped a full menu width the wrong way, then slid back twice as far (the jitter
+    /// Thomas reported, 2026-12-05; SCREENBOXTRIM_TEST_PANE measured it). Only the bottom player follows here, with
+    /// the SplitView's own curve and time, as a storyboard so it runs off the UI thread like the page does.
     /// </summary>
-    private IEnumerable<Motion.Tween> MenuItemsIn()
+    private void MovePaneContent(bool open)
     {
-        int i = 0;
-        foreach (var item in MenuItems())
+        var bar = (TranslateTransform)MiniBar.RenderTransform;
+        var video = (TranslateTransform)VideoHost.RenderTransform;
+        var shadow = MiniBarShadow.RenderTransform as TranslateTransform;
+        if (_navContent?.RenderTransform is TranslateTransform page) page.X = 0;
+        _paneStop?.Invoke();
+        _paneStop = null;
+        double barBefore = MiniBar.Margin.Left + bar.X;
+        double oldMargin = MiniBar.Margin.Left;
+        PlaceMiniBar(open);
+        if (oldMargin == MiniBar.Margin.Left) return;
+        int paneMotion = ++_paneMotion;
+        double from = barBefore - MiniBar.Margin.Left;
+        var tweens = new List<Motion.Tween> { new(bar, "X", from, 0, PaneMs, Motion.Curve.Pane) };
+        if (shadow != null) tweens.Add(new(shadow, "X", from, 0, PaneMs, Motion.Curve.Pane));
+        if (_mini) tweens.Add(new(video, "X", from, 0, PaneMs, Motion.Curve.Pane));
+        video.X = 0;
+        if (!Animate || MiniBar.Visibility != Visibility.Visible || Math.Abs(from) < 0.5)
         {
-            if (item.RenderTransform is not TranslateTransform shift) item.RenderTransform = shift = new TranslateTransform();
-            int delay = 40 + i++ * 30;
-            yield return new Motion.Tween(shift, "X", -24, 0, 250, Motion.Curve.CubicOut, delay);
-            yield return new Motion.Tween(item, "Opacity", 0, 1, 200, Motion.Curve.Linear, delay);
+            foreach (var t in tweens) Motion.Set(t.Target, t.Property, 0);
+            return;
         }
+        var sb = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
+        foreach (var t in tweens)
+        {
+            Motion.Set(t.Target, t.Property, t.From);
+            sb.Children.Add(Motion.PaneCurve(t.Target, t.Property, t.From, 0, PaneMs));
+        }
+        void Finish()
+        {
+            foreach (var t in tweens) Motion.Set(t.Target, t.Property, 0);
+            sb.Stop();
+        }
+        sb.Completed += (_, _) => { if (paneMotion == _paneMotion) { _paneStop = null; Finish(); } };
+        _paneStop = Finish;
+        sb.Begin();
     }
+
+    /// <summary>WinUI's SplitView pane time (SplitViewPaneAnimationOpenPreDuration, 0.2 s), used both ways.</summary>
+    private const int PaneMs = 200;
+    private Action _paneStop;
 
     private IEnumerable<UIElement> MenuItems() =>
         Nav.MenuItems.OfType<UIElement>().Concat(Nav.FooterMenuItems.OfType<UIElement>()).Where(e => e.Visibility == Visibility.Visible);
@@ -299,11 +325,6 @@ public sealed partial class MainWindow
         _navContent.Opacity = 1;
         _navPane.Opacity = 1;
         if (_navToggle != null) _navToggle.Opacity = 1;
-        foreach (var item in MenuItems())
-        {
-            item.Opacity = 1;
-            if (item.RenderTransform is TranslateTransform shift) shift.X = 0;
-        }
     }
 
     /// <summary>The up arrow, a click on the small video, or opening a video from a page: the full player.</summary>
@@ -337,7 +358,7 @@ public sealed partial class MainWindow
         }
         // The page area slides up and fades away (Screenbox's direction) while the menu simply hides and the player
         // fades in over it; the title bar fades from see-through to black. The video layer sits above the page for
-        // these 250 ms, so the page never needs a solid backing (that was a visible colour change).
+        // these 205 ms, so the page never needs a solid backing (that was a visible colour change).
         // Start values hold from this frame.
         Shell.IsHitTestVisible = false;
         Canvas.SetZIndex(VideoHost, 1);
@@ -345,24 +366,24 @@ public sealed partial class MainWindow
         ControlsOverlay.OpacityTransition = null;
         var tweens = new List<Motion.Tween>
         {
-            new(ControlsOverlay, "Opacity", 0, 1, 220),
-            new(TitleBackdrop, "Opacity", 0, 1, 220),
+            new(ControlsOverlay, "Opacity", 0, 1, 180),
+            new(TitleBackdrop, "Opacity", 0, 1, 180),
         };
         // Growing out of the card it is already showing; opened from a page it fades in
         if (cardVideo != null) GrowVideoFrom(cardVideo.Value);
-        else tweens.Add(new(VideoHost, "Opacity", 0, 1, 220));
+        else tweens.Add(new(VideoHost, "Opacity", 0, 1, 180));
         bool parts = FindNavParts();
         if (parts)
         {
             _navPane.Opacity = 0;
-            tweens.Add(new((TranslateTransform)_navContent.RenderTransform, "Y", 0, -Math.Max(1, _navContent.ActualHeight), 250, Motion.Curve.EaseIn));
-            tweens.Add(new(_navContent, "Opacity", 1, 0, 167, Motion.Curve.Linear));
-            if (_navToggle != null) tweens.Add(new(_navToggle, "Opacity", 1, 0, 250, Motion.Curve.Linear));
+            tweens.Add(new((TranslateTransform)_navContent.RenderTransform, "Y", 0, -Math.Max(1, _navContent.ActualHeight), 205, Motion.Curve.EaseIn));
+            tweens.Add(new(_navContent, "Opacity", 1, 0, 140, Motion.Curve.Linear));
+            if (_navToggle != null) tweens.Add(new(_navToggle, "Opacity", 1, 0, 205, Motion.Curve.Linear));
         }
         else
         {
-            tweens.Add(new((TranslateTransform)Shell.RenderTransform, "Y", 0, -Math.Max(1, Root.ActualHeight - 48), 250, Motion.Curve.EaseIn));
-            tweens.Add(new(Shell, "Opacity", 1, 0, 200, Motion.Curve.Linear));
+            tweens.Add(new((TranslateTransform)Shell.RenderTransform, "Y", 0, -Math.Max(1, Root.ActualHeight - 48), 205, Motion.Curve.EaseIn));
+            tweens.Add(new(Shell, "Opacity", 1, 0, 165, Motion.Curve.Linear));
         }
         _ = Motion.Run(() =>
         {
@@ -388,10 +409,53 @@ public sealed partial class MainWindow
         _backTestDone = true;
         try
         {
+            if (Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_SWITCH_FILE") is { Length: > 0 } alternate)
+            {
+                await Task.Yield();
+                string first = _path;
+                OpenFile(alternate);
+                await Task.Delay(40);
+                OpenFile(first);
+                int generation = _openGeneration;
+                if (!await RequestEditAsync() || generation != _openGeneration || _path != first)
+                    throw new InvalidOperationException("Early Trim did not open for the final clip.");
+                await Task.Delay(1200);
+                if (!_editing || _opening || _mp?.IsPlaying != true || _path != first || _firstSampleGeneration != generation)
+                    throw new InvalidOperationException("Playback did not settle on the final clip.");
+                App.Event("test.playback_switch", $"generation={generation}; playing=True; earlyTrim=True");
+                return;
+            }
             await Task.Delay(1500);
+            for (int i = 0; i < 2; i++)
+            {
+                bool playing = _mp?.IsPlaying == true;
+                ToggleFullscreen();
+                await Task.Delay(250);
+                if (!IsFullscreen) throw new InvalidOperationException("Full screen did not open.");
+                ToggleFullscreen();
+                await Task.Delay(250);
+                if (IsFullscreen || (_mp?.IsPlaying == true) != playing)
+                    throw new InvalidOperationException("Full screen did not restore the window and playback state.");
+                App.Event("test.fullscreen", $"playing={playing}; restored={!IsFullscreen}");
+                if (i == 0 && playing) PauseHere();
+            }
+            if (_mp?.IsPlaying == false) TogglePlay();
             await CollapseToMiniAsync(true);
             await Task.Delay(300);
             App.Event("test.back", $"mini={_mini}; bar={MiniBar.Visibility}; barLeft={MiniBar.Margin.Left}; video={VideoHost.ActualWidth}x{VideoHost.ActualHeight}; shell={Shell.Visibility}; playing={_mp?.IsPlaying}");
+            if (Nav.DisplayMode == NavigationViewDisplayMode.Expanded)
+            {
+                bool paneOpen = Nav.IsPaneOpen;
+                Nav.IsPaneOpen = !paneOpen;
+                await Task.Delay(320);
+                double expectedLeft = (paneOpen ? Nav.CompactPaneLength : Nav.OpenPaneLength) + MiniBarGap;
+                var videoBounds = GetVideoBounds();
+                if (Math.Abs(MiniBar.Margin.Left - expectedLeft) > 1 || Math.Abs(videoBounds.X - expectedLeft - 9) > 1)
+                    throw new InvalidOperationException("The bottom player did not follow the navigation pane.");
+                Nav.IsPaneOpen = paneOpen;
+                await Task.Delay(320);
+                App.Event("test.pane", $"closedAndOpened=true; barLeft={MiniBar.Margin.Left}; videoX={GetVideoBounds().X}");
+            }
             await Task.Delay(300);
             App.Event("test.nav", $"parts={_navContent != null}; toggle={_navToggle != null}; contentY={(_navContent?.RenderTransform as TranslateTransform)?.Y}; contentOpacity={_navContent?.Opacity}; paneX={(_navPane?.RenderTransform as TranslateTransform)?.X}; paneOpacity={_navPane?.Opacity}; barY={((TranslateTransform)MiniBar.RenderTransform).Y}; videoY={((TranslateTransform)VideoHost.RenderTransform).Y}; shadow={MiniBar.Shadow != null}; titleHeight={TitleOverlay.Height}");
             // What a click on each bar control would reach (topmost element first)
@@ -434,15 +498,25 @@ public sealed partial class MainWindow
             await Task.Delay(400);
             App.Event("test.toast_again", $"opacity={Toast.Opacity}; visible={Toast.Visibility}; hit={Toast.IsHitTestVisible}");
             EnterEdit(true);
-            await Task.Delay(400);
+            await Task.Delay(60);
+            App.Event("test.toast_glide", $"bottomMidway={Toast.Margin.Bottom:0.0}");
+            await Task.Delay(340);
             App.Event("test.toast_trim", $"bottom={Toast.Margin.Bottom}; controls={ControlsOverlay.ActualHeight}; editBarOpacity={EditBar.Opacity}; seekShift={((TranslateTransform)SeekBar.RenderTransform).Y}");
             await ExitEditAsync(true);
             App.Event("test.trim", $"editing={_editing}; seekShift={((TranslateTransform)SeekBar.RenderTransform).Y}; keyframesReady={FileKeyframes != null}");
             await CollapseToMiniAsync(true);
             await Task.Delay(700);
+            ShowToast("Test notice over the bottom player");
+            await Task.Delay(300);
+            App.Event("test.toast_mini", $"bottom={Toast.Margin.Bottom}");
             await CloseMiniAsync();
             await Task.Delay(100);
             App.Event("test.close", $"path={_path ?? "none"}; bar={MiniBar.Visibility}; videoOpacity={VideoHost.Opacity}; shell={Shell.Visibility}; page={_page}");
+            ShowToast("Test notice on Home");
+            await Task.Delay(300);
+            App.Event("test.toast_home", $"bottom={Toast.Margin.Bottom}");
+            App.Event("test.scrub", Telemetry.Scrub($@"Could not open C:\Users\{Environment.UserName}\Videos\My clip.mp4 or \\server\share\a.mkv from https://example.com/watch?v=1 for {Environment.UserName}"));
+            App.Event("test.telemetry", $"available={Telemetry.Available}; on={Telemetry.IsOn}; notice={ReportsNotice.IsOpen}; privacyCard={PrivacyCard.Visibility}; title={Title}; dataDir={Path.GetFileName(App.DataDir)}");
         }
         catch (Exception ex) { App.Log("back test", ex); }
     }

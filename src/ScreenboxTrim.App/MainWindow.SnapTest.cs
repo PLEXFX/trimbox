@@ -1,3 +1,4 @@
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml;
 
 namespace ScreenboxTrim;
@@ -44,6 +45,21 @@ public sealed partial class MainWindow
             await Task.Delay(200);
             OpenCompress();
             var panel = (FrameworkElement)CompressFlyout.Content;
+            await Task.Delay(150);
+            var presenter = VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot)
+                .Select(popup => FindPresenter(popup.Child))
+                .OfType<Microsoft.UI.Xaml.Controls.FlyoutPresenter>()
+                .FirstOrDefault();
+            // Spec v10: the same surface as the 3-dot menu (desktop acrylic backdrop behind the menu's own see-through brush)
+            bool backdrop = CompressFlyout.SystemBackdrop is Microsoft.UI.Xaml.Media.DesktopAcrylicBackdrop;
+            var menuBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["MenuFlyoutPresenterBackground"];
+            bool sameBrush = presenter?.Background is Microsoft.UI.Xaml.Media.SolidColorBrush mine && menuBrush is Microsoft.UI.Xaml.Media.SolidColorBrush menu
+                ? mine.Color == menu.Color : ReferenceEquals(presenter?.Background, menuBrush);
+            bool contrastFallback = _accessibility.HighContrast &&
+                presenter?.Background is Microsoft.UI.Xaml.Media.SolidColorBrush { Color.A: 255 };
+            if (CompressButton.IsChecked != true || !((backdrop && sameBrush) || contrastFallback))
+                throw new InvalidOperationException("Compress must use the menu's surface and a checked button.");
+            App.Event("test.snap.material", $"backdrop={backdrop}; sameBrushAsMenu={sameBrush}; brush={presenter?.Background?.GetType().Name}; highContrast={_accessibility.HighContrast}; checked={CompressButton.IsChecked}");
             foreach (int wait in new[] { 100, 700, 1500, 3000 })
             {
                 await Task.Delay(wait == 100 ? 100 : wait - (wait == 700 ? 100 : wait == 1500 ? 700 : 1500));
@@ -56,6 +72,8 @@ public sealed partial class MainWindow
             }
             CompressFlyout.Hide();
             await Task.Delay(300);
+            if (CompressButton.IsChecked == true)
+                throw new InvalidOperationException("The Compress button stayed checked after dismissal.");
             OpenCompress();
             await Task.Delay(60);
             App.Event("test.snap.reopen", $"main={EstimateMain.Text}; saved={EstimateSaved.Text}; panel={panel.ActualWidth:0}x{panel.ActualHeight:0}");

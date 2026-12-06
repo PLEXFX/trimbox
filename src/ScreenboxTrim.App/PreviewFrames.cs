@@ -143,5 +143,5 @@ public sealed partial class PreviewFrames : IDisposable
         return image;
     }
 
-    public void Dispose() => _cts.Cancel();
+    public void Dispose() => _ = _cts.CancelAsync();
 }

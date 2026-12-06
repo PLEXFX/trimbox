@@ -127,7 +127,7 @@ public sealed partial class MainWindow
         SongList.ItemsSource = _musicFolderFilter == null ? _searchSongs
             : _searchSongs.Where(song => string.Equals(Path.GetDirectoryName(song.Path), _musicFolderFilter, StringComparison.OrdinalIgnoreCase)).ToList();
         foreach (var card in MusicFolders.Children.OfType<Button>())
-            SetFolderCardSelection(card, string.Equals(card.Tag as string, _musicFolderFilter, StringComparison.OrdinalIgnoreCase), paintBackground: true);
+            SetFolderCardSelection(card, string.Equals(card.Tag as string, _musicFolderFilter, StringComparison.OrdinalIgnoreCase));
     }
 
     private static async Task LoadSongDetailsAsync(Song song)
@@ -229,6 +229,7 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(button, song.Path);
         // Rows come in one after another with the page (CardsIn) and get the cards' lit edge (Thomas, 2026-11-18)
         button.Tag = CardMark;
+        WireContentHover(button);
         AddCardEdge(button, 4f);
         button.Click += (_, _) => OpenFile(song.Path, poster: song.Cover);
         var menu = new MenuFlyout();
@@ -249,7 +250,8 @@ public sealed partial class MainWindow
         _isAudio = MediaFolder.IsAudio(path);
         AudioArt.Visibility = _isAudio ? Visibility.Visible : Visibility.Collapsed;
         AudioArtImage.Source = _isAudio ? cover : null;
-        var video = _isAudio ? Visibility.Collapsed : Visibility.Visible;
+        // Trim and Compress work on files on this PC: not for songs, and not for a web address
+        var video = _isAudio || IsUrl(path) ? Visibility.Collapsed : Visibility.Visible;
         EditToggle.Visibility = CompressButton.Visibility = video;
         if (_isAudio && cover == null) _ = LoadCoverAsync(path, generation);
     }

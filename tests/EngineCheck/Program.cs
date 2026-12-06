@@ -417,6 +417,35 @@ Console.WriteLine($"hardware HEVC encoder: {hw}");
     Check("undo restored the original", new FileInfo(victim).Length == before);
 }
 
+// ---------------- Saver: cut and compress in one step (Spec v11) ----------------
+{
+    var victim = Path.Combine(work, "victim-cutpack.mp4");
+    File.Copy(src, victim, true);
+    foreach (var old in Directory.GetFiles(work, "victim-cutpack (edited*")) File.Delete(old);
+    long before = new FileInfo(victim).Length;
+    var plan = new CutPlan(info.Duration);
+    plan.SetKeyframes(keys);
+    plan.Split(10); plan.Split(20);
+    plan.SetKeep(1, false); // remove 10-20
+    // Progress arrives out of order in a console app (no UI thread), so check the ranges, not the order
+    var reports = new System.Collections.Concurrent.ConcurrentBag<SaveProgress>();
+    var swap = await new Saver(tools).RunAsync(new SaveRequest(victim, SaveKind.CutAndCompress, plan.KeptRanges(), 40, hw), keys,
+        new Progress<SaveProgress>(reports.Add), CancellationToken.None);
+    await Task.Delay(200);
+    var packed = await tools.ProbeAsync(swap.NewPath);
+    Check("cut and compress writes one HEVC copy", swap.Mode == SaveMode.Copy && packed.VideoCodec == "hevc" && File.Exists(swap.NewPath), swap.NewPath);
+    Check("cut and compress keeps only the kept parts", packed.Duration > 49 && packed.Duration < 51.5, $"{packed.Duration:0.0}s");
+    Check("cut and compress leaves the original alone", new FileInfo(victim).Length == before);
+    var cutting = reports.Where(r => r.Stage == SaveStage.Working && r.Message == "Cutting").Select(r => r.Fraction).ToList();
+    var packing = reports.Where(r => r.Stage == SaveStage.Working && r.Message == "Compressing").Select(r => r.Fraction).ToList();
+    Check("one bar: cutting fills the first 10%, compressing the rest",
+        cutting.Count > 0 && packing.Count > 0 && cutting.All(f => f <= 0.1001) && packing.All(f => f >= 0.0999 && f <= 1.0001),
+        $"cut {cutting.Count} updates up to {cutting.DefaultIfEmpty().Max():0.00}, compress {packing.Count} from {packing.DefaultIfEmpty().Min():0.00} to {packing.DefaultIfEmpty().Max():0.00}");
+    Check("no cut or temp file left behind", !Directory.GetFiles(work, ".*screenbox-trim*").Any());
+    FileSwap.Undo(swap);
+    Check("undo removes the cut and compressed copy", !File.Exists(swap.NewPath) && new FileInfo(victim).Length == before);
+}
+
 // ---------------- Estimator: three measured points answer every slider position ----------------
 {
     var estimator = new SizeEstimator(tools, src, info, hw);

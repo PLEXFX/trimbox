@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.0-beta.5 - 2026-12-05
+
+- The app is now called Trimbox. Settings and logs move to the new folder automatically.
+- Save cut and compress in one step from the Save button.
+- Save a video or its audio from a link: paste it on Home, or Open → From a link. Saves MP4 or MP3 to Downloads.
+- Smoother left menu, Compress panel and save progress. The card edge light no longer glitches.
+- Video cards show the length on the picture.
+- Notices sit just above whatever is at the bottom of the window and move smoothly when it changes.
+- Sharper taskbar icon.
+- Optional crash reports and usage counts, off unless you turn them on. See PRIVACY.md.
+- Updates download only what changed when you are one version behind.
+
+## 0.1.0-beta.4 - 2026-11-27
+
+- Open Videos to browse folders, add more library locations, or switch to All videos.
+- Smoothed sidebar expansion and removed hover effects on navigation buttons. The buttons move briefly when pressed.
+- Added guidance for choosing the Windows default video and music player.
+- Added verified background updates with a choice of restarting now or installing when the app closes.
+- Packaged the VLC cache for faster first playback and moved preview work behind playback.
+
 ## 0.1.0-beta - 2026-11-25
 
 - Added Home, folder cards for video and music libraries, and search across both libraries.

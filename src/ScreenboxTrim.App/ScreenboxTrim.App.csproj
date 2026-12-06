@@ -18,22 +18,36 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>0.1.0-beta</Version>
+    <Version>0.1.0-beta.5</Version>
+    <Product>Trimbox</Product>
+    <AssemblyTitle>Trimbox</AssemblyTitle>
+    <Description>Trimbox video player</Description>
+    <Company>PLEXFX</Company>
+    <ApplicationIcon>ScreenboxTrim.ico</ApplicationIcon>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="Sentry" Version="7.1.0" />
+    <PackageReference Include="Velopack" Version="1.2.161" />
     <PackageReference Include="LibVLCSharp.WinUI" Version="3.10.2" />
     <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.24" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\ScreenboxTrim.Engine\ScreenboxTrim.Engine.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Content Include="ScreenboxTrim.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="ScreenboxTrim.TitleIcon.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
   <!-- ffmpeg ships beside the program, in a tools folder -->
   <ItemGroup>
     <Content Include="..\..\tools\ffmpeg.exe" Link="tools\ffmpeg.exe" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\tools\ffprobe.exe" Link="tools\ffprobe.exe" CopyToOutputDirectory="PreserveNewest" />
+    <!-- yt-dlp (Unlicense) for "Open URL" downloads, 2026.11.23 from github.com/yt-dlp/yt-dlp, checksum checked. Git-ignored. -->
+    <Content Include="..\..\tools\yt-dlp.exe" Link="tools\yt-dlp.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\tools\yt-dlp.exe')" />
   </ItemGroup>
 </Project>

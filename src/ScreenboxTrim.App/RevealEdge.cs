@@ -20,6 +20,8 @@ internal sealed class RevealEdge
     private readonly CompositionRadialGradientBrush _brush;
     private readonly CompositionEasingFunction _ease;
     private readonly float _radius;
+    /// <summary>How far from the mouse the light reaches, in pixels.</summary>
+    public float Reach => _radius;
     private readonly Func<bool> _allowed;
     private bool _lit;
 

@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace ScreenboxTrim;
 
-/// <summary>Small saved preferences: %LOCALAPPDATA%\Screenbox Trim\settings.json</summary>
+/// <summary>Small saved preferences: %LOCALAPPDATA%\Trimbox\settings.json</summary>
 public sealed class Settings
 {
     public int Volume { get; set; } = 100;
@@ -39,6 +39,8 @@ public sealed class Settings
     public bool KeepPlayingInBar { get; set; } = true;
     /// <summary>Moving the mouse across a video card flips through a few of its frames.</summary>
     public bool HoverPreview { get; set; } = true;
+    /// <summary>The last choice in the link box: "mp4" (save the video), "mp3" (save the sound) or "play" (play without saving).</summary>
+    public string LinkSaveAs { get; set; } = "mp4";
     public float DefaultSpeed { get; set; } = 1f;
     /// <summary>Where each video was left, in milliseconds, newest last.</summary>
     public Dictionary<string, long> Positions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -59,6 +61,25 @@ public sealed class Settings
 
     // Open screen; null means the Windows Videos folder
     public string RecommendedFolder { get; set; }
+    public List<string> AdditionalVideoFolders { get; set; } = new();
+
+    public string[] VideoLibraryRoots() => new[] { RecommendedFolderOrDefault }
+        .Concat(AdditionalVideoFolders ?? new()).Where(path => !string.IsNullOrWhiteSpace(path))
+        .Select(Path.TrimEndingDirectorySeparator).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    public bool DefaultPlayerNoticeDismissed { get; set; }
+    /// <summary>Crash reports and usage counts (Telemetry.cs). Null = not asked yet, so it stays off.</summary>
+    public bool? ShareReports { get; set; }
+    public int UpdateMode { get; set; } = 2;
+    public string LatestUpdateNotes { get; set; }
+    public string PendingUpdateNoticeVersion { get; set; }
+    public string VerifiedUpdateSha256 { get; set; }
+    public string VerifiedUpdateFileName { get; set; }
+
+    internal static string LocalUpdateFeed() =>
+        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SCREENBOXTRIM_HOME")) &&
+        Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_UPDATE_FEED") is { Length: > 0 } feed &&
+        Path.IsPathFullyQualified(feed) && Directory.Exists(feed) ? feed : null;
 
     public string RecommendedFolderOrDefault =>
         !string.IsNullOrEmpty(RecommendedFolder) && Directory.Exists(RecommendedFolder)

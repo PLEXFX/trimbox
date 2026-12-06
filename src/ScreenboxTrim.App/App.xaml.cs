@@ -13,10 +13,10 @@ public partial class App : Application
     {
         var assembly = typeof(App).Assembly;
         string build = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? assembly.GetName().Version?.ToString();
-        _diagnostics = new DiagnosticLog(DataDir, $"Screenbox Trim {build}; built={File.GetLastWriteTimeUtc(assembly.Location):O}; {RuntimeInformation.FrameworkDescription}; {RuntimeInformation.OSDescription}; {RuntimeInformation.ProcessArchitecture}");
+        _diagnostics = new DiagnosticLog(DataDir, $"Trimbox {build}; built={File.GetLastWriteTimeUtc(assembly.Location):O}; {RuntimeInformation.FrameworkDescription}; {RuntimeInformation.OSDescription}; {RuntimeInformation.ProcessArchitecture}");
         // Register before XAML initialization, so early failures are captured too. Fatal exceptions remain fatal.
-        UnhandledException += (_, e) => Log("UI thread", e.Exception);
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log("Background; terminating=" + e.IsTerminating, e.ExceptionObject as Exception);
+        UnhandledException += (_, e) => { Log("UI thread", e.Exception); Telemetry.Flush(); };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => { Log("Background; terminating=" + e.IsTerminating, e.ExceptionObject as Exception); Telemetry.Flush(); };
         TaskScheduler.UnobservedTaskException += (_, e) => Log("Unobserved task", e.Exception);
         // Before any window or media controls, so Windows shows the app's name instead of "Unknown app"
         AppIdentity.Apply();
@@ -25,14 +25,33 @@ public partial class App : Application
         Trace("Application InitializeComponent complete");
     }
 
-    public static string DataDir => Environment.GetEnvironmentVariable("SCREENBOXTRIM_HOME")
-        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Screenbox Trim");
+    public static string DataDir => Environment.GetEnvironmentVariable("SCREENBOXTRIM_HOME") ?? _dataDir.Value;
+
+    /// <summary>
+    /// %LOCALAPPDATA%\Trimbox. The app was called Screenbox Trim before 0.1.0-beta.5: on first start its old folder
+    /// (settings, logs, previews) is moved here once, so nothing is lost. If the move fails the old folder is used.
+    /// </summary>
+    private static readonly Lazy<string> _dataDir = new(() =>
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string dir = Path.Combine(local, "Trimbox"), old = Path.Combine(local, "Screenbox Trim");
+        try
+        {
+            if (!Directory.Exists(dir) && Directory.Exists(old)) Directory.Move(old, dir);
+        }
+        catch { return old; }
+        return dir;
+    });
     public static string LogsDir => _diagnostics?.Folder ?? Path.Combine(DataDir, "Logs");
     public static void Trace(string message) => _diagnostics?.Write("trace", message);
     public static void Event(string name, string message) => _diagnostics?.Write(name, message);
     public static void Context(string context) => _diagnostics?.SetContext(context);
     public static void MediaContext(string path) => _diagnostics?.SetMedia(path);
-    public static void Log(string where, Exception ex) => _diagnostics?.Exception(where, ex);
+    public static void Log(string where, Exception ex)
+    {
+        _diagnostics?.Exception(where, ex);
+        Telemetry.Error(where, ex); // only when the person turned crash reports on
+    }
     public static void FinishDiagnostics() => _diagnostics?.Dispose();
 
     public static string StartupFile { get; private set; }

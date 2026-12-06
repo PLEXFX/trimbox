@@ -13,6 +13,10 @@ public sealed partial class MainWindow
     private bool _saving;
     private bool _keysReady;
     private bool _exitingEdit, _compressOpen;
+    /// <summary>The Compress panel is for the cut (Trim has changes): it saves the kept parts compressed, in one step.</summary>
+    private bool _compressCut;
+    /// <summary>When the panel last closed. A click on the Compress button that closed it must not open it again.</summary>
+    private long _compressClosedAt;
     private CutPlan _plan;
     private IReadOnlyList<double> _keys;
     private CancellationTokenSource _saveCts;
@@ -45,10 +49,32 @@ public sealed partial class MainWindow
         RedoButton.Click += (_, _) => { App.Event("edit.redo", "Toolbar"); _plan?.Redo(); };
         ResetButton.Click += (_, _) => _plan?.Reset();
         SaveCutButton.Click += async (_, _) => await StartSaveAsync(SaveKind.Cut);
+        SaveCutItem.Click += async (_, _) => await StartSaveAsync(SaveKind.Cut);
+        // The panel opens by the Save button it came from, already set for the cut
+        SaveCompressItem.Click += (_, _) => OpenCompress(SaveGroup);
+        LightPopup(SaveChoiceMenu);
+        SaveChoiceMenu.Opened += (_, _) => _menusOpen++;
+        SaveChoiceMenu.Closed += (_, _) => { _menusOpen = Math.Max(0, _menusOpen - 1); RestartIdle(); };
 
+        CompressButton.Click += (_, _) =>
+        {
+            // Clicking the button while the panel is open: the panel's light dismiss has already closed it on the
+            // press, so this click must not open it again (that was a close-and-reopen flash)
+            bool justClosed = Stopwatch.GetElapsedTime(_compressClosedAt).TotalMilliseconds < 350;
+            if (_compressOpen) CompressFlyout.Hide();
+            else if (!justClosed) OpenCompress();
+            CompressButton.IsChecked = _compressOpen;
+        };
         CompressFlyout.Opening += (_, _) => OnCompressOpening();
         CompressFlyout.Opened += (_, _) => _menusOpen++;
-        CompressFlyout.Closed += (_, _) => { _compressOpen = false; _menusOpen = Math.Max(0, _menusOpen - 1); RestartIdle(); };
+        CompressFlyout.Closed += (_, _) =>
+        {
+            _compressOpen = false;
+            _compressClosedAt = Stopwatch.GetTimestamp();
+            CompressButton.IsChecked = false;
+            _menusOpen = Math.Max(0, _menusOpen - 1);
+            RestartIdle();
+        };
         // Every slider position is answered from the measured curve at once, so there is nothing to wait for
         QualitySlider.ValueChanged += (_, _) => { if (!_suppressQuality) ShowEstimate(); };
         CompressButton.PointerEntered += (_, _) => PrefetchEstimate();
@@ -56,8 +82,9 @@ public sealed partial class MainWindow
         CompressStart.Click += async (_, _) =>
         {
             _settings.CompressQuality = (int)QualitySlider.Value;
+            var kind = _compressCut ? SaveKind.CutAndCompress : SaveKind.Compress;
             CompressFlyout.Hide();
-            await StartSaveAsync(SaveKind.Compress);
+            await StartSaveAsync(kind);
         };
 
         SaveCancel.Click += (_, _) => { _saveCts?.Cancel(); SaveCancel.IsEnabled = false; };
@@ -97,10 +124,24 @@ public sealed partial class MainWindow
 
     // ---------- entering and leaving ----------
 
-    private void ToggleEdit(bool animate = false)
+    private async void ToggleEdit(bool animate = false)
     {
         if (_saving || _path == null || _exitingEdit || _isAudio) return;
-        if (_editing) _ = ExitEditAsync(true); else EnterEdit(animate);
+        if (_editing) await ExitEditAsync(true); else await RequestEditAsync(animate);
+    }
+
+    private async Task<bool> RequestEditAsync(bool animate = false)
+    {
+        int generation = _openGeneration;
+        if (_info == null && _tools != null)
+        {
+            App.Event("edit.wait_for_probe", $"generation={generation}");
+            ShowOsd("Preparing Trim…");
+            await EnsureClipProbeAsync();
+        }
+        if (_closing || _saving || generation != _openGeneration || _path == null) return false;
+        if (!_editing) EnterEdit(animate);
+        return _editing;
     }
 
     private void EnterEdit(bool animate = false)
@@ -319,7 +360,7 @@ public sealed partial class MainWindow
         UndoButton.IsEnabled = plan.CanUndo;
         RedoButton.IsEnabled = plan.CanRedo;
         ResetButton.IsEnabled = plan.PieceCount > 1 || !plan.IsUnchanged;
-        SaveCutButton.IsEnabled = _keysReady && !plan.IsUnchanged;
+        SaveCutButton.IsEnabled = SaveChoiceButton.IsEnabled = _keysReady && !plan.IsUnchanged;
 
         // No "loading" message: in the rare case the cut points are not ready yet, the tools simply wait a moment
         if (!_keysReady)
@@ -357,12 +398,13 @@ public sealed partial class MainWindow
     private double _splitWhenReady = -1;
 
     /// <summary>C: cut at the playhead. Opens the editor first if needed; if the cut points are still loading, the cut happens as soon as they are ready.</summary>
-    private void CutAtPlayhead()
+    private async void CutAtPlayhead()
     {
         if (_path == null || _saving || _isAudio) return;
-        if (!_editing) { EnterEdit(); if (!_editing) return; }
-        if (!_keysReady) { _splitWhenReady = _currentSec; return; }
-        DoSplit();
+        double seconds = _currentSec;
+        if (!_editing && !await RequestEditAsync()) return;
+        if (!_keysReady) { _splitWhenReady = seconds; return; }
+        DoSplitAt(seconds);
     }
 
     private void DoSplit() => DoSplitAt(_currentSec);
@@ -441,29 +483,46 @@ public sealed partial class MainWindow
 
     // ---------- compress panel ----------
 
-    private void OpenCompress()
+    /// <param name="anchor">Where the panel opens: the Compress button, or the Save button for "Save cut and compress".</param>
+    private void OpenCompress(FrameworkElement anchor = null)
     {
         if (_path == null || _saving || _mini || _isAudio) return;
-        CompressFlyout.ShowAt(CompressButton);
+        CompressFlyout.ShowAt(anchor ?? CompressButton);
     }
+
+    /// <summary>Trim has changes, so Compress works on the kept parts (one step, one file).</summary>
+    private bool CutPending => _editing && _plan != null && !_plan.IsUnchanged;
+
+    /// <summary>Seconds of video the cut keeps (the whole video with no cut).</summary>
+    private double KeptSeconds() =>
+        _compressCut && _plan != null ? _plan.KeptRanges().Sum(r => r.End - r.Start) : _info?.Duration ?? 0;
+
+    private bool _panelOpening;
 
     private void OnCompressOpening()
     {
         _compressOpen = true;
-        CompressStart.IsEnabled = _plan == null || _plan.IsUnchanged;
+        _compressCut = CutPending;
+        CompressButton.IsChecked = true;
+        CompressStart.IsEnabled = !_compressCut || _keysReady;
+        CompressTitle.Text = _compressCut ? "Save cut and compress" : "Compress video";
+        CompressStart.Content = _compressCut ? "Save" : "Compress";
         try { CompressNow.Text = _path != null ? "Now " + MediaFolder.FormatSize(new FileInfo(_path).Length) : ""; } catch { CompressNow.Text = ""; }
         // Setting the slider here is not a move by Thomas, so it must not trigger a second estimate
         _suppressQuality = true;
         QualitySlider.Value = Math.Clamp(_settings.CompressQuality, 1, 100);
         _suppressQuality = false;
-        CompressNote.Text = _plan != null && !_plan.IsUnchanged
-            ? "Save your cut first, then compress it."
+        CompressNote.Text = _compressCut
+            ? "Saves only the kept parts, compressed, as one new file named \"(edited)\". The original stays."
             : _settings.ReplaceOriginal
                 ? "Replaces the original. The old file goes to the Recycle Bin."
                 : "Saves a new file named \"(edited)\". The original stays.";
-        SetEstimateBar(0, animate: false);
-        // Reopening on the same video shows the kept numbers at once
-        ShowEstimate();
+        if (_compressCut && _settings.ReplaceOriginal)
+            CompressNote.Text = "Saves only the kept parts, compressed, and replaces the original. The old file goes to the Recycle Bin.";
+        // The panel opens showing its numbers and bar already in place; only later changes move (no regrowing bar)
+        _panelOpening = true;
+        try { ShowEstimate(); }
+        finally { _panelOpening = false; }
         _ = StartEstimateAsync();
     }
 
@@ -510,14 +569,15 @@ public sealed partial class MainWindow
     {
         if (!_compressOpen) return;
         var estimator = _sizeEstimator;
-        long? bytes = estimator != null && _info != null ? estimator.Estimate((int)QualitySlider.Value, _info.Duration) : null;
+        bool animate = !_panelOpening;
+        long? bytes = estimator != null && _info != null ? estimator.Estimate((int)QualitySlider.Value, KeptSeconds()) : null;
         if (bytes == null || _path == null)
         {
             bool failed = estimator is { Failed: true };
             EstimateMain.Text = failed ? "Could not work out the size" : "Working out the size";
             EstimateSaved.Text = ""; EstimateSub.Text = "";
             EstimateRing.IsActive = !failed;
-            SetEstimateBar(0, animate: true);
+            SetEstimateBar(0, animate);
             return;
         }
         long source;
@@ -527,17 +587,21 @@ public sealed partial class MainWindow
         EstimateMain.Text = "About " + MediaFolder.FormatSize(bytes.Value);
         EstimateSaved.Text = saved > 0.01 ? $"{saved:P0} smaller" : "Not smaller";
         string how = _hardware ? "HEVC on your graphics card." : "HEVC on the processor, which is slower.";
-        EstimateSub.Text = saved > 0.01
-            ? $"From {MediaFolder.FormatSize(source)}. {how}"
-            : $"From {MediaFolder.FormatSize(source)}. This setting would not make the file smaller. {how}";
+        // With a cut, the size is for the kept parts only, compared with the whole file as it is now
+        string from = _compressCut
+            ? $"Keeps {MediaFolder.FormatTime(KeptSeconds())} of {MediaFolder.FormatTime(_info.Duration)}, from {MediaFolder.FormatSize(source)}."
+            : $"From {MediaFolder.FormatSize(source)}.";
+        EstimateSub.Text = saved > 0.01 ? $"{from} {how}" : $"{from} This setting would not make the file smaller. {how}";
         EstimateRing.IsActive = !estimator.Complete;
-        SetEstimateBar(bytes.Value / (double)source, animate: true);
+        SetEstimateBar(bytes.Value / (double)source, animate);
     }
 
     /// <summary>The bar against the current size grows to its new length in 160 ms (instantly without Windows animations).</summary>
     private void SetEstimateBar(double fraction, bool animate)
     {
-        double track = EstimateBarTrack.ActualWidth > 0 ? EstimateBarTrack.ActualWidth : 312;
+        // Before the first layout the track has no width yet: 340 panel - 2 x 14 padding - 2 x 14 card padding = 284
+        // (was 312, so the bar overshot on the first open and then jumped back)
+        double track = EstimateBarTrack.ActualWidth > 0 ? EstimateBarTrack.ActualWidth : 284;
         double to = fraction <= 0 ? 0 : track * Math.Clamp(fraction, 0.02, 1);
         if (Math.Abs(to - _barTo) < 0.5 && (_barAnimating || Math.Abs(EstimateBar.Width - to) < 0.5)) return;
         _barTo = to;
@@ -568,10 +632,12 @@ public sealed partial class MainWindow
     private async Task StartSaveAsync(SaveKind kind)
     {
         if (_saving || _path == null || _tools == null || _info == null || _mp == null) return;
-        if (kind == SaveKind.Cut && (_plan == null || _plan.IsUnchanged || !_keysReady)) return;
-        if (kind == SaveKind.Compress)
+        bool cut = kind is SaveKind.Cut or SaveKind.CutAndCompress;
+        if (cut && (_plan == null || _plan.IsUnchanged || !_keysReady)) return;
+        if (kind != SaveKind.Cut)
         {
-            if (_plan != null && !_plan.IsUnchanged) { ShowToast("Save your cut first, then compress it."); return; }
+            if (kind == SaveKind.Compress && _plan != null && !_plan.IsUnchanged) kind = SaveKind.CutAndCompress;
+            if (kind == SaveKind.CutAndCompress && !_keysReady) return;
             int generation = _openGeneration;
             await (_hardwareTask ??= DetectHardwareAsync());
             if (_closing || _saving || generation != _openGeneration) return;
@@ -595,7 +661,7 @@ public sealed partial class MainWindow
         }
 
         var request = new SaveRequest(_path, kind,
-            kind == SaveKind.Cut ? _plan.KeptRanges() : null, _settings.CompressQuality, _hardware, mode);
+            kind != SaveKind.Compress ? _plan.KeptRanges() : null, _settings.CompressQuality, _hardware, mode);
         var keys = _keys;
         string original = _path;
         // Reopen where you were, unless you were in the last couple of seconds
@@ -607,15 +673,13 @@ public sealed partial class MainWindow
         _saving = true;
         _mp.SetPause(true);
         HideToast();
-        SaveTitle.Text = kind == SaveKind.Cut ? "Cutting video"
-            : _hardware ? "Compressing video" : "Compressing on the processor (slower)";
+        string compressing = _hardware ? "Compressing video" : "Compressing on the processor (slower)";
+        SaveTitle.Text = kind == SaveKind.Compress ? compressing : "Cutting video";
         SaveBar.IsIndeterminate = false;
         SaveBar.Value = 0;
         SaveDetail.Text = "Starting...";
         SaveCancel.IsEnabled = true;
-        SaveCard.Visibility = Visibility.Visible;
-        ControlsOverlay.IsHitTestVisible = false;
-        ControlsOverlay.Opacity = 0.5;
+        ShowSaveCard(true);
         _saveCts = new CancellationTokenSource();
         var watch = Stopwatch.StartNew();
 
@@ -624,6 +688,9 @@ public sealed partial class MainWindow
             switch (p.Stage)
             {
                 case SaveStage.Working:
+                    // Cut and compress is one bar; the title says which half is running
+                    if (kind == SaveKind.CutAndCompress)
+                        SaveTitle.Text = p.Message == "Cutting" ? "Cutting video (1 of 2)" : compressing + " (2 of 2)";
                     SaveBar.IsIndeterminate = false;
                     SaveBar.Value = p.Fraction;
                     string eta = "";
@@ -660,6 +727,7 @@ public sealed partial class MainWindow
                 _closedForSwap = true;
             });
             App.Event("save.complete", $"mode={swap.Mode}; elapsedMs={watch.ElapsedMilliseconds}; oldBytes={swap.OldSize}; newBytes={swap.NewSize}");
+            Telemetry.Track("saved", new() { ["kind"] = kind.ToString(), ["mode"] = swap.Mode.ToString() });
             _lastSwap = swap.CanUndo ? swap : null;
             // The file changed, so an old resume spot no longer matches it
             if (swap.Mode != SaveMode.Copy) _settings.RememberPosition(original, 0);
@@ -703,12 +771,69 @@ public sealed partial class MainWindow
         }
     }
 
+    private int _saveCardMotion;
+
+    /// <summary>
+    /// The progress card fades in rising 8 px and fades out (150 ms) instead of popping, while the player controls dim
+    /// behind it. SaveCard already has a 150 ms OpacityTransition (ApplyMotionSettings), so this uses that and a
+    /// TranslationTransition: a RenderTransform or storyboard on it throws while the OpacityTransition is set.
+    /// </summary>
+    private void ShowSaveCard(bool show)
+    {
+        int motion = ++_saveCardMotion;
+        ControlsOverlay.IsHitTestVisible = !show;
+        ControlsOverlay.Opacity = show ? 0.5 : 1;
+        if (!Animate)
+        {
+            SaveCard.TranslationTransition = null;
+            SaveCard.Translation = System.Numerics.Vector3.Zero;
+            SaveCard.Opacity = 1;
+            SaveCard.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            return;
+        }
+        SaveCard.TranslationTransition ??= new Vector3Transition { Duration = TimeSpan.FromMilliseconds(150) };
+        if (show)
+        {
+            if (SaveCard.Visibility != Visibility.Visible)
+            {
+                // Start values, then the end values a frame later so the transitions run from them
+                var opacity = SaveCard.OpacityTransition;
+                var move = SaveCard.TranslationTransition;
+                SaveCard.OpacityTransition = null;
+                SaveCard.TranslationTransition = null;
+                SaveCard.Opacity = 0;
+                SaveCard.Translation = new System.Numerics.Vector3(0, 8, 0);
+                SaveCard.Visibility = Visibility.Visible;
+                SaveCard.OpacityTransition = opacity;
+                SaveCard.TranslationTransition = move;
+            }
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (motion != _saveCardMotion) return;
+                SaveCard.Opacity = 1;
+                SaveCard.Translation = System.Numerics.Vector3.Zero;
+            });
+        }
+        else if (SaveCard.Visibility == Visibility.Visible)
+        {
+            SaveCard.Opacity = 0;
+            var wait = DispatcherQueue.CreateTimer();
+            wait.Interval = TimeSpan.FromMilliseconds(170);
+            wait.IsRepeating = false;
+            wait.Tick += (_, _) =>
+            {
+                if (motion != _saveCardMotion) return;
+                SaveCard.Visibility = Visibility.Collapsed;
+                SaveCard.Opacity = 1;
+            };
+            wait.Start();
+        }
+    }
+
     private void FinishSave()
     {
         _saving = false;
-        SaveCard.Visibility = Visibility.Collapsed;
-        ControlsOverlay.IsHitTestVisible = true;
-        ControlsOverlay.Opacity = 1;
+        ShowSaveCard(false);
         _saveCts?.Dispose();
         _saveCts = null;
         RestartIdle();

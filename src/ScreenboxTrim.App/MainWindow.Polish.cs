@@ -26,143 +26,150 @@ public sealed partial class MainWindow
             BackButton, FolderListButton,
             SplitButton, RemoveButton, SnapButton, JoinButton, UndoButton, RedoButton, EditMoreButton, CloseEditButton,
         })
-            AddPressDip(button);
+        {
+            AddPressDip(button, 0.98f);
+        }
         // The opening picture (the clip's thumbnail) fades in and out over 150 ms instead of blinking
         if (_uiSettings.AnimationsEnabled) Poster.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(150) };
-        // Screenbox's menu text: fades in over 200 ms as the left menu widens
-        Nav.PaneOpening += (_, _) =>
+        // Left menu: nothing moves on press any more (Thomas, 2026-11-27); the shade fades, and the gear spins
+        Nav.Loaded += (_, _) => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PolishNavItems);
+        Nav.PointerEntered += (_, _) => { if (!_navPolished) PolishNavItems(); };
+        WireGear();
+
+        foreach (var button in new ButtonBase[]
         {
-            if (!_uiSettings.AnimationsEnabled) return;
-            var tweens = new List<Motion.Tween>();
-            foreach (var item in MenuItems())
-                if (FindNamed<ContentPresenter>(item, "ContentPresenter") is { } label) tweens.Add(new(label, "Opacity", 0, 1, 200, Motion.Curve.Linear, 60));
-            if (tweens.Count > 0) _ = Motion.Run(null, tweens.ToArray());
+            HomeWelcomeOpenButton,
+            VideosFolderButton, VideosAddFolderButton, MusicFolderButton, MusicAddFolderButton,
+            CompressCancel, CompressStart, ResetButton, SaveCutButton, SaveChoiceButton,
+            SaveCancel, ToastAction, ToastClose,
+        })
+            WireContentHover(button);
+    }
+
+    private void WireSidebarPress(FrameworkElement button, Func<UIElement> findContent)
+    {
+        UIElement content = null;
+        void Pressed(bool down)
+        {
+            content ??= findContent();
+            if (content == null) return;
+            content.TranslationTransition = Animate
+                ? content.TranslationTransition ?? new Vector3Transition { Duration = TimeSpan.FromMilliseconds(85) }
+                : null;
+            content.Translation = down && Animate ? new Vector3(0, 2, 0) : Vector3.Zero;
+        }
+
+        button.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
+        {
+            if (e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse ||
+                e.GetCurrentPoint(button).Properties.IsLeftButtonPressed) Pressed(true);
+        }), true);
+        button.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => Pressed(false)), true);
+        button.PointerExited += (_, _) => Pressed(false);
+        button.PointerCanceled += (_, _) => Pressed(false);
+        button.PointerCaptureLost += (_, _) => Pressed(false);
+        button.Unloaded += (_, _) => { Pressed(false); content = null; };
+    }
+
+    private void WireContentHover(ButtonBase button)
+    {
+        WireHoverHighlight(button, () => FindNamed<ContentPresenter>(button, "ContentPresenter"), 0.92, 1);
+    }
+
+    private void WireHoverHighlight(FrameworkElement target, Func<UIElement> findSurface,
+        double rest, double highlighted)
+    {
+        UIElement surface = null;
+        void Highlight(bool over)
+        {
+            surface ??= findSurface();
+            if (surface == null) return;
+            surface.OpacityTransition = Animate && !_accessibility.HighContrast
+                ? surface.OpacityTransition ?? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(Motion.ExitMs) }
+                : null;
+            surface.Opacity = _accessibility.HighContrast ? (rest == 0 ? 0 : 1) : over ? highlighted : rest;
+        }
+        target.Loaded += (_, _) => Highlight(false);
+        target.PointerEntered += (_, e) =>
+        {
+            if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) Highlight(true);
         };
+        target.PointerExited += (_, _) => Highlight(false);
+        target.PointerCanceled += (_, _) => Highlight(false);
+        target.Unloaded += (_, _) => { Highlight(false); surface = null; };
     }
 
     private void WirePlaybackFeedback(ButtonBase button)
     {
-        AddPressDip(button, 0.96f);
+        AddPressDip(button, 0.98f);
         if (button.Content is not UIElement icon) return;
         // Keep the theme's presenter state and the play glyph's own animation independent of hover.
         button.Content = null;
         var surface = new Grid { Children = { icon } };
         button.Content = surface;
-        void SetHover(bool over)
-        {
-            surface.Opacity = over || !button.IsEnabled || _accessibility.HighContrast ? 1 : 0.78;
-        }
-        SetHover(false);
-        if (_uiSettings.AnimationsEnabled)
-            surface.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(100) };
-        button.IsEnabledChanged += (_, _) => SetHover(false);
-        button.PointerEntered += (_, e) =>
-        {
-            if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) SetHover(true);
-        };
-        button.PointerExited += (_, _) => SetHover(false);
-        button.PointerCanceled += (_, _) => SetHover(false);
+        WireHoverHighlight(button, () => surface, 0.92, 1);
     }
 
-    // ---------- clip cards coming in one after another ----------
-
-    /// <summary>Marks the clip cards (BuildCard), so the entrance can find them.</summary>
     private static readonly object CardMark = new();
-
-    /// <summary>
-    /// Visible cards and tracks use the Settings entrance, top row first, left to right.
-    /// </summary>
-    private List<Motion.Tween> CardsIn(string page, int startDelay)
-    {
-        var tweens = new List<Motion.Tween>();
-        // Music rows (Thomas, 2026-11-18) and search results come in the same way
-        ScrollViewer scroll = page switch { "home" => HomeScroll, "videos" => VideosScroll, "music" => MusicScroll, "search" => SearchScroll, _ => null };
-        if (scroll == null || !_uiSettings.AnimationsEnabled) return tweens;
-        // The page may have been hidden until this moment: lay it out so the cards' places are known
-        Root.UpdateLayout();
-        if (scroll.ActualHeight < 1) return tweens;
-        var found = new List<(FrameworkElement Element, Windows.Foundation.Point At)>();
-        void Consider(FrameworkElement element)
-        {
-            if (element.ActualWidth < 1) return;
-            var at = element.TransformToVisual(scroll).TransformPoint(new Windows.Foundation.Point(0, 0));
-            if (at.Y + element.ActualHeight > 0 && at.Y < scroll.ActualHeight) found.Add((element, at));
-        }
-        if (page == "home")
-        {
-            if (ContinueCard.Visibility == Visibility.Visible) Consider(ContinueCard);
-            Consider(HomeActions);
-        }
-        if (page == "videos" || page == "music")
-        {
-            var folders = page == "videos" ? FolderChips : MusicFolders;
-            var folderScroll = page == "videos" ? FolderChipsScroll : MusicFoldersScroll;
-            if (folderScroll.Visibility == Visibility.Visible)
-                tweens.AddRange(SettingsEntrance(folders.Children.OfType<Button>()
-                    .Select(b => b.Content).OfType<FrameworkElement>().Take(6), startDelay));
-        }
-        var queue = new Queue<DependencyObject>();
-        queue.Enqueue(scroll);
-        while (queue.Count > 0)
-        {
-            var node = queue.Dequeue();
-            // The card's inside moves, not the card: the card's press shrink (ScaleTransition) forbids a RenderTransform on it
-            if (node is Button { Tag: var tag } card && ReferenceEquals(tag, CardMark))
-            {
-                if (card.Content is FrameworkElement inside) Consider(inside);
-                continue;
-            }
-            int count = VisualTreeHelper.GetChildrenCount(node);
-            for (int i = 0; i < count; i++) queue.Enqueue(VisualTreeHelper.GetChild(node, i));
-        }
-        var visible = found.OrderBy(f => Math.Round(f.At.Y / 8)).ThenBy(f => f.At.X).Take(18).Select(f => f.Element).ToArray();
-        tweens.AddRange(SettingsEntrance(visible, startDelay));
-        App.Event("motion.cards", $"page={page}; onScreen={found.Count}; moving={visible.Length}");
-        return tweens;
-    }
 
     // ---------- the video growing out of the bottom card ----------
 
     private Microsoft.UI.Composition.Visual _videoVisual;
 
-    /// <summary>
-    /// The up arrow on the bottom card: the video grows from its spot in the card to the full window (300 ms cubic
-    /// ease-out), drawn by Composition so it stays smooth. Start values are set before the frame is drawn, so the
-    /// full-size video never flashes first.
-    /// </summary>
+    private Windows.Foundation.Rect GetVideoBounds() => VideoHost.TransformToVisual(Root).TransformBounds(
+        new Windows.Foundation.Rect(0, 0, VideoHost.ActualWidth, VideoHost.ActualHeight));
+
     private void GrowVideoFrom(Windows.Foundation.Rect from)
     {
+        Root.UpdateLayout();
+        var target = GetVideoBounds();
+        if (TryAnimateVideoBounds(target, from, target, 250))
+            App.Event("motion.grow", $"from={from.X:0},{from.Y:0} {from.Width:0}x{from.Height:0}; to={target.X:0},{target.Y:0} {target.Width:0}x{target.Height:0}");
+    }
+
+    /// <summary>Animate the live surface without resizing its layout while a frame is being presented.</summary>
+    private bool TryAnimateVideoBounds(Windows.Foundation.Rect layout, Windows.Foundation.Rect from,
+        Windows.Foundation.Rect to, int milliseconds)
+    {
+        if (layout.Width < 1 || layout.Height < 1 || from.Width < 1 || from.Height < 1 || to.Width < 1 || to.Height < 1)
+            return false;
+
         try
         {
-            Root.UpdateLayout();
-            var to = VideoHost.TransformToVisual(Root).TransformBounds(new Windows.Foundation.Rect(0, 0, VideoHost.ActualWidth, VideoHost.ActualHeight));
-            if (to.Width < 1 || to.Height < 1 || from.Width < 1) return;
             _videoVisual ??= Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(VideoHost);
             Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(VideoHost, true);
             var compositor = _videoVisual.Compositor;
             var ease = compositor.CreateCubicBezierEasingFunction(new Vector2(0.33f, 1f), new Vector2(0.68f, 1f));
-            var startScale = new Vector3((float)(from.Width / to.Width), (float)(from.Height / to.Height), 1);
-            var startMove = new Vector3((float)(from.X - to.X), (float)(from.Y - to.Y), 0);
+
+            Vector3 Scale(Windows.Foundation.Rect bounds) =>
+                new((float)(bounds.Width / layout.Width), (float)(bounds.Height / layout.Height), 1);
+            Vector3 Shift(Windows.Foundation.Rect bounds) => new((float)(bounds.X - layout.X), (float)(bounds.Y - layout.Y), 0);
+
+            void AnimateProperty(string property, Vector3 start, Vector3 end)
+            {
+                var animation = compositor.CreateVector3KeyFrameAnimation();
+                animation.InsertKeyFrame(0f, start);
+                animation.InsertKeyFrame(1f, end, ease);
+                animation.Duration = TimeSpan.FromMilliseconds(milliseconds);
+                _videoVisual.StartAnimation(property, animation);
+            }
+
             _videoVisual.CenterPoint = Vector3.Zero;
-            _videoVisual.Scale = startScale;
-            _videoVisual.Properties.InsertVector3("Translation", startMove);
-            var grow = compositor.CreateVector3KeyFrameAnimation();
-            grow.InsertKeyFrame(0f, startScale);
-            grow.InsertKeyFrame(1f, Vector3.One, ease);
-            grow.Duration = TimeSpan.FromMilliseconds(300);
-            var move = compositor.CreateVector3KeyFrameAnimation();
-            move.InsertKeyFrame(0f, startMove);
-            move.InsertKeyFrame(1f, Vector3.Zero, ease);
-            move.Duration = TimeSpan.FromMilliseconds(300);
-            _videoVisual.StartAnimation("Scale", grow);
-            _videoVisual.StartAnimation("Translation", move);
-            App.Event("motion.grow", $"from={from.X:0},{from.Y:0} {from.Width:0}x{from.Height:0}; to={to.X:0},{to.Y:0} {to.Width:0}x{to.Height:0}");
+            _videoVisual.Scale = Scale(from);
+            _videoVisual.Properties.InsertVector3("Translation", Shift(from));
+            AnimateProperty("Scale", Scale(from), Scale(to));
+            AnimateProperty("Translation", Shift(from), Shift(to));
+            return true;
         }
-        catch (Exception ex) { App.Log("video grow", ex); StopVideoGrow(); }
+        catch (Exception ex)
+        {
+            App.Log("video bounds animation", ex);
+            StopVideoBoundsAnimation();
+            return false;
+        }
     }
 
-    /// <summary>Puts the video back to its plain size and place (the grow was cut short, or the video moves elsewhere).</summary>
-    private void StopVideoGrow()
+    private void StopVideoBoundsAnimation()
     {
         if (_videoVisual == null) return;
         _videoVisual.StopAnimation("Scale");
@@ -198,6 +205,51 @@ public sealed partial class MainWindow
             new Motion.Tween(scale, "ScaleX", 0.75, 1, 140),
             new Motion.Tween(scale, "ScaleY", 0.75, 1, 140),
             new Motion.Tween(icon, "Opacity", 0.3, 1, 120, Motion.Curve.Linear));
+    }
+
+    /// <summary>The volume or auto play icon changed state (Thomas, 2026-11-27, Spec v10): a softer swap than the play
+    /// icon's, growing in from 85% and fading up over 120 ms.</summary>
+    private void SoftSwapIcon(FontIcon icon)
+    {
+        if (!Animate || icon.ActualWidth <= 0) return;
+        if (icon.RenderTransform is not ScaleTransform scale) icon.RenderTransform = scale = new ScaleTransform();
+        scale.CenterX = icon.ActualWidth / 2;
+        scale.CenterY = icon.ActualHeight / 2;
+        _ = Motion.Run(null,
+            new Motion.Tween(scale, "ScaleX", 0.85, 1, 120),
+            new Motion.Tween(scale, "ScaleY", 0.85, 1, 120),
+            new Motion.Tween(icon, "Opacity", 0.4, 1, 120, Motion.Curve.Linear));
+    }
+
+    private readonly Dictionary<FontIcon, int> _dotTurns = new();
+
+    /// <summary>The 3-dot icon turns upright while its menu is open and back when it closes (Thomas, 2026-11-27,
+    /// Spec v10). 150 ms, eases out, starts from wherever it is so a quick close turns straight back.</summary>
+    private void TurnDots(Button button, bool open)
+    {
+        // The play bar wraps each button's icon in a hover layer, so look inside the content for the icon
+        FontIcon icon = button?.Content as FontIcon;
+        if (icon == null && button?.Content is DependencyObject content)
+        {
+            var queue = new Queue<DependencyObject>();
+            queue.Enqueue(content);
+            while (queue.Count > 0 && icon == null)
+            {
+                var node = queue.Dequeue();
+                if (node is FontIcon found) { icon = found; break; }
+                if (node is Panel panel) foreach (var child in panel.Children) queue.Enqueue(child);
+                else if (node is Border border && border.Child != null) queue.Enqueue(border.Child);
+                else if (node is ContentControl control && control.Content is DependencyObject inner) queue.Enqueue(inner);
+            }
+        }
+        if (icon == null) return;
+        if (icon.RenderTransform is not RotateTransform turn) icon.RenderTransform = turn = new RotateTransform();
+        turn.CenterX = icon.ActualWidth / 2;
+        turn.CenterY = icon.ActualHeight / 2;
+        double from = turn.Angle, to = open ? 90 : 0;
+        int token = _dotTurns[icon] = (_dotTurns.TryGetValue(icon, out var t) ? t : 0) + 1;
+        if (!Animate || icon.ActualWidth <= 0) { turn.Angle = to; return; }
+        Motion.Drive(150, p => turn.Angle = from + (to - from) * p, () => turn.Angle = to, () => _dotTurns[icon] == token);
     }
 
     /// <summary>Shows the opening picture; with motion it fades in (Poster.OpacityTransition).</summary>

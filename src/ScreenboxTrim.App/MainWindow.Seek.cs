@@ -357,6 +357,12 @@ public sealed partial class MainWindow
     /// <summary>VLC thread: the first picture after a jump was decoded and handed to the screen.</summary>
     private void OnFirstPicture()
     {
+        if (Volatile.Read(ref _clipReady)?.Task.IsCompleted == false)
+            DispatchPlayback(() =>
+            {
+                // VLC can still deliver a picture from the previous clip before the new one plays.
+                if (!_opening) _clipReady?.TrySetResult("first_picture");
+            });
         long now = Stopwatch.GetTimestamp();
         // Both debug lines can come for one jump, a moment apart: count the picture once
         if (Ms(Volatile.Read(ref _anyPictureStamp), now) > 3) Interlocked.Increment(ref _anyPictures);

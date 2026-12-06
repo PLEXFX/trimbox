@@ -40,16 +40,13 @@ public sealed partial class MainWindow
             suggestionsPopup = popup;
             if (suggestionsPopup != null) suggestionsPopup.Opened += FadeSuggestions;
         };
-        void EmphasizeQueryIcon(bool focused)
+        Button queryButton = null;
+        SearchBox.Loaded += (_, _) =>
         {
-            if (FindNamed<Button>(SearchBox, "QueryButton") is not { } query) return;
-            if (_uiSettings.AnimationsEnabled && query.OpacityTransition == null)
-                query.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(100) };
-            query.Opacity = focused ? 1 : 0.72;
-        }
-        SearchBox.Loaded += (_, _) => EmphasizeQueryIcon(false);
-        SearchBox.GotFocus += (_, _) => EmphasizeQueryIcon(true);
-        SearchBox.LostFocus += (_, _) => EmphasizeQueryIcon(false);
+            if (FindNamed<Button>(SearchBox, "QueryButton") is not { } query || query == queryButton) return;
+            queryButton = query;
+            WireSidebarPress(query, () => FindNamed<ContentPresenter>(query, "ContentPresenter"));
+        };
         SearchBox.TextChanged += (box, args) =>
         {
             if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;

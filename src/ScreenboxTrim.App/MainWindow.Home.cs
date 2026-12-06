@@ -26,6 +26,7 @@ public sealed partial class MainWindow
         BackButton.Click += (_, _) => GoBack();
         FolderListButton.Click += (_, _) => ShowFolderList();
         WireSettingsCards();
+        WireWindowsAndUpdates();
         CaptionsButton.Click += (_, _) => OnCaptionsClicked();
 
         _selectingNav = true;
@@ -52,18 +53,45 @@ public sealed partial class MainWindow
             SaveSettingsSoon();
         };
         ChangeFolderButton.Click += async (_, _) => await PickRecentFolderAsync();
-        VideosFolderButton.Click += async (_, _) => await PickRecentFolderAsync();
-        VideosAddFolderButton.Click += async (_, _) => await PickRecentFolderAsync();
+        VideosFolderButton.Click += async (_, _) => await PickRecentFolderAsync(addToLibrary: true);
+        VideosAddFolderButton.Click += async (_, _) => await PickRecentFolderAsync(addToLibrary: true);
         HomeWelcomeOpenButton.Click += async (_, _) => await PickAsync();
         WireMusic();
         ResetFolderButton.Click += (_, _) => { _settings.RecommendedFolder = null; SaveSettingsSoon(); ShowSettingsValues(); LoadRecent(); };
         LogsButton.Click += (_, _) => OpenLogsFolder();
+        WireReports();
         var version = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
         int plus = version.IndexOf('+');
-        VersionText.Text = "Screenbox Trim " + (plus > 0 ? version[..plus] : version);
+        VersionText.Text = "Trimbox " + (plus > 0 ? version[..plus] : version);
     }
 
     private void SaveSettingsSoon() => _saveSoon.Restart();
+
+    /// <summary>
+    /// Crash reports and usage counts are off until the person says yes: once on Home ("Send reports" / "No thanks"),
+    /// or any time in Settings > Privacy. Builds without keys (source builds) hide both and send nothing.
+    /// </summary>
+    private void WireReports()
+    {
+        Telemetry.Apply(_settings.ShareReports == true);
+        PrivacyGroup.Visibility = PrivacyCard.Visibility = Telemetry.Available ? Visibility.Visible : Visibility.Collapsed;
+        ReportsNotice.IsOpen = Telemetry.Available && _settings.ShareReports == null;
+        void Choose(bool on)
+        {
+            _settings.ShareReports = on;
+            SaveSettingsSoon();
+            Telemetry.Apply(on);
+            ReportsNotice.IsOpen = false;
+            _loadingSettings = true;
+            ReportsToggle.IsOn = on;
+            _loadingSettings = false;
+            if (on) Telemetry.Track("reports_turned_on");
+        }
+        ReportsYesButton.Click += (_, _) => Choose(true);
+        ReportsNoButton.Click += (_, _) => Choose(false);
+        ReportsToggle.Toggled += (_, _) => { if (!_loadingSettings) Choose(ReportsToggle.IsOn); };
+        Telemetry.Track("app_started");
+    }
 
     // ---------- the left menu ----------
 
@@ -85,14 +113,14 @@ public sealed partial class MainWindow
 
 
     /// <summary>
-    /// Shows a page. Picked from the menu, the page comes in like Screenbox's pages do: it rises 28 px into place
-    /// while fading in (300 ms strong ease-out, fade 200 ms). Without Windows animations it just appears.
+    /// Screenbox switches the main page immediately; what moves is the page's own content (MainWindow.Entrance.cs):
+    /// cards and rows rise and fade in one after another on Home, Videos and Music, and Settings' options do the same.
     /// </summary>
     private void ShowPage(string tag, bool animate = false)
     {
         if (_page == "settings" && tag != "settings") _settings.Save();
         bool changed = _page != tag;
-        string previous = _page;
+        if (changed) CancelEntrance();
         _page = tag;
         HomePage.Visibility = tag == "home" ? Visibility.Visible : Visibility.Collapsed;
         VideosPage.Visibility = tag == "videos" ? Visibility.Visible : Visibility.Collapsed;
@@ -102,70 +130,32 @@ public sealed partial class MainWindow
         if (tag == "settings") ShowSettingsValues();
         App.Event("nav.page", tag);
         UpdateChrome();
-        if (!animate || !changed || !_uiSettings.AnimationsEnabled) return;
-        // The page you leave fades out over 100 ms under the one coming in, instead of vanishing (Thomas, 2026-11-18)
-        var leaving = PageFor(previous);
-        leaving.Visibility = Visibility.Visible;
-        leaving.IsHitTestVisible = false;
-        _ = Motion.Run(() =>
-        {
-            leaving.Opacity = 1;
-            leaving.IsHitTestVisible = true;
-            if (_page != previous) leaving.Visibility = Visibility.Collapsed;
-        }, new Motion.Tween(leaving, "Opacity", 1, 0, 100, Motion.Curve.Linear));
-        if (tag == "settings")
-        {
-            var visible = SettingsContent.Children.OfType<FrameworkElement>().Where(c => c.Visibility == Visibility.Visible);
-            _ = Motion.Run(null, SettingsEntrance(visible).ToArray());
-            return;
-        }
-        FrameworkElement page = PageFor(tag);
-        var tweens = new List<Motion.Tween>
-        {
-            new(page.RenderTransform, "Y", 28, 0, 300),
-            new(page, "Opacity", 0, 1, 200, Motion.Curve.Linear),
-        };
-        // Home and Videos: the clip cards also come in one after another (MainWindow.Polish.cs)
-        tweens.AddRange(CardsIn(tag, 40));
-        _ = Motion.Run(null, tweens.ToArray());
+        if (!animate || !changed || !Animate) return;
+        if (tag == "settings") EnterStaggered(SettingsContent.Children.Where(c => c.Visibility == Visibility.Visible).ToList(), 50f);
+        else if (tag is "home" or "videos" or "music") EnterStaggered(CollectCards(PageFor(tag)), 40f);
     }
 
-    // ---------- Settings motion ----------
+    /// <summary>The Settings cards themselves (each now sits in a host that stays put while the card rises).</summary>
+    private readonly List<Grid> _settingsCards = new();
 
     /// <summary>
-    /// Screenbox's Settings entrance (SettingsPage.xaml: EntranceThemeTransition, 50 px, staggered): every card and
-    /// group heading rises 50 px into place and fades in, one after another (300 ms cubic ease-out, 25 ms apart).
-    /// Thomas asked for the stagger; it is his exception to the no-stagger rule.
+    /// Each Settings card rises 4 px on hover (MainWindow.Lift.cs). The old white box that faded in inside the card on
+    /// hover is gone (Thomas, 2026-11-27: "the rectangle"). A host that does not move listens to the mouse, so the
+    /// card cannot rise out from under it.
     /// </summary>
-    private static IEnumerable<Motion.Tween> SettingsEntrance(IEnumerable<FrameworkElement> children, int startDelay = 0)
-    {
-        int i = 0;
-        foreach (var child in children)
-        {
-            if (child.RenderTransform is not TranslateTransform shift) child.RenderTransform = shift = new TranslateTransform();
-            int delay = startDelay + Math.Min(i++, 12) * 25;
-            yield return new Motion.Tween(shift, "Y", 50, 0, 300, Motion.Curve.CubicOut, delay);
-            yield return new Motion.Tween(child, "Opacity", 0, 1, 200, Motion.Curve.Linear, delay);
-        }
-    }
-
-    /// <summary>Each Settings card lifts 2 px while the mouse is over it and settles back when it leaves (150 ms).</summary>
     private void WireSettingsCards()
     {
         var cardStyle = (Style)Root.Resources["SettingCard"];
-        foreach (var card in SettingsContent.Children.OfType<Grid>().Where(g => g.Style == cardStyle))
+        foreach (var card in SettingsContent.Children.OfType<Grid>().Where(g => g.Style == cardStyle).ToList())
         {
-            // The plain move transform (the one the rise-in uses), never Translation: a lifted element can stop taking clicks
-            if (card.RenderTransform is not TranslateTransform shift) card.RenderTransform = shift = new TranslateTransform();
-            void Lift(bool up)
-            {
-                double to = up ? -2 : 0;
-                if (!_uiSettings.AnimationsEnabled || Math.Abs(shift.Y - to) < 0.01) { shift.Y = to; return; }
-                _ = Motion.Run(null, new Motion.Tween(shift, "Y", shift.Y, to, 150, Motion.Curve.CubicOut));
-            }
-            card.PointerEntered += (_, e) => { if (e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Touch) Lift(true); };
-            card.PointerExited += (_, _) => Lift(false);
-            card.PointerCanceled += (_, _) => Lift(false);
+            int index = SettingsContent.Children.IndexOf(card);
+            var host = new Grid { Margin = card.Margin };
+            card.Margin = new Thickness(0);
+            SettingsContent.Children.RemoveAt(index);
+            host.Children.Add(card);
+            SettingsContent.Children.Insert(index, host);
+            _settingsCards.Add(card);
+            WireLift(host, card, distance: 2f);
         }
     }
 
@@ -235,6 +225,7 @@ public sealed partial class MainWindow
         PlaceVideo(false);
         UpdatePagePadding();
         ShowVideoUi(false);
+        LoadDeferredLibrary();
         // No page rebuild here: Home was refreshed when the video went into the bar, and rebuilding the cards
         // now made them blink and shift right as the bar closed.
         await _playbackGate.WaitAsync();
@@ -244,7 +235,7 @@ public sealed partial class MainWindow
 
     private void RememberCurrentPosition()
     {
-        if (_path == null || !_settings.ResumePlayback) return;
+        if (_path == null || IsUrl(_path) || !_settings.ResumePlayback) return;
         double length = CurrentLength;
         // Near the start or the end there is nothing worth resuming
         long ms = _currentSec > 10 && (length <= 0 || _currentSec < length - 10) && !_ended ? (long)(_currentSec * 1000) : 0;
@@ -274,6 +265,7 @@ public sealed partial class MainWindow
         HoverPreviewToggle.IsOn = _settings.HoverPreview;
         ReplaceToggle.IsOn = _settings.ReplaceOriginal;
         SubtitlesToggle.IsOn = _settings.SubtitlesOn;
+        ReportsToggle.IsOn = _settings.ShareReports == true;
         int speed = Array.FindIndex(DefaultSpeeds, s => Math.Abs(s - _settings.DefaultSpeed) < 0.01f);
         SpeedCombo.SelectedIndex = speed < 0 ? Array.IndexOf(DefaultSpeeds, 1f) : speed;
         FolderText.Text = _settings.RecommendedFolderOrDefault;
@@ -283,14 +275,19 @@ public sealed partial class MainWindow
         _loadingSettings = false;
     }
 
-    private async Task PickRecentFolderAsync()
+    private async Task PickRecentFolderAsync(bool addToLibrary = false)
     {
         var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.VideosLibrary };
         picker.FileTypeFilter.Add("*");
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
         var folder = await picker.PickSingleFolderAsync();
         if (folder == null) return;
-        _settings.RecommendedFolder = folder.Path;
+        if (addToLibrary)
+        {
+            if (!_settings.VideoLibraryRoots().Contains(folder.Path, StringComparer.OrdinalIgnoreCase))
+                (_settings.AdditionalVideoFolders ??= new()).Add(folder.Path);
+        }
+        else _settings.RecommendedFolder = folder.Path;
         SaveSettingsSoon();
         ShowSettingsValues();
         LoadRecent();
@@ -303,10 +300,11 @@ public sealed partial class MainWindow
         PlayerTitleButtons.Visibility = video ? Visibility.Visible : Visibility.Collapsed;
         // Screenbox's player title: taller bar, the name in the 20 px subtitle style, no second line
         TitleOverlay.Height = video ? 56 : 48;
+        TitleAppIcon.Visibility = video ? Visibility.Collapsed : Visibility.Visible;
         TitleText.Style = (Style)Application.Current.Resources[video ? "SubtitleTextBlockStyle" : "BodyStrongTextBlockStyle"];
         UpdateTitleInsets();
         TitleOverlay.RequestedTheme = ElementTheme.Dark;
-        // Over the pages the title bar is clear so the window's Mica shows; over the video it is black.
+        // The title bar shares the page background until a video opens.
         // The black is its own layer so opening and closing a video can fade it.
         TitleOverlay.Background = new SolidColorBrush(Colors.Transparent);
         TitleBackdrop.Opacity = video ? 1 : 0;
@@ -317,7 +315,7 @@ public sealed partial class MainWindow
             TitleText.Text = Path.GetFileName(_path);
             SubtitleText.Visibility = Visibility.Collapsed;
         }
-        else { TitleText.Text = "Screenbox Trim"; SubtitleText.Visibility = Visibility.Collapsed; }
+        else { TitleText.Text = "Trimbox"; SubtitleText.Visibility = Visibility.Collapsed; }
         var bar = AppWindow.TitleBar;
         bar.ButtonForegroundColor = Colors.White;
         bar.ButtonHoverForegroundColor = Colors.White;
