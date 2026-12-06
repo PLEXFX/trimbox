@@ -36,11 +36,15 @@ public sealed partial class MainWindow
         UpdateModePicker.SelectedIndex = Math.Clamp(_settings.UpdateMode, 0, 2);
         UpdateModePicker.IsEnabled = _updater.IsInstalled;
         UpdateCheckButton.IsEnabled = _updater.IsInstalled;
-        UpdateStatusText.Text = _updater.IsInstalled ? "Check for a newer version." : "Install the app to receive updates.";
+        ShowUpdateModeText();
+        UpdateStatusText.Text = _updater.IsInstalled
+            ? (_settings.UpdateMode == 0 ? "Automatic checks are off. Check by hand any time." : "Checks for a new version in the background.")
+            : "Updates work in the installed app. This copy runs from a folder.";
         UpdateModePicker.SelectionChanged += (_, _) =>
         {
             if (UpdateModePicker.SelectedIndex < 0) return;
             _settings.UpdateMode = UpdateModePicker.SelectedIndex;
+            ShowUpdateModeText();
             SaveSettingsSoon();
         };
         UpdateCheckButton.Click += async (_, _) =>
@@ -60,6 +64,11 @@ public sealed partial class MainWindow
         UpdateNotesButton.Visibility = string.IsNullOrWhiteSpace(_settings.LatestUpdateNotes) ? Visibility.Collapsed : Visibility.Visible;
         UpdateNotesButton.Click += async (_, _) => await ShowUpdateNotesAsync();
         if (!_updater.IsInstalled) return;
+        if (feed == null)
+        {
+            try { if (MediaAssociations.EnsureRegistered()) App.Event("defaults.registered", "repaired at start"); }
+            catch (Exception ex) { App.Log("register file types", ex); }
+        }
 
         _updateTimer = DispatcherQueue.CreateTimer();
         _updateTimer.Interval = TimeSpan.FromSeconds(feed == null ? 8 : 1);
@@ -120,35 +129,64 @@ public sealed partial class MainWindow
             await Launcher.LaunchUriAsync(new Uri("ms-settings:defaultapps"));
     }
 
+    private void ShowUpdateModeText() => UpdateModeDescription.Text = _settings.UpdateMode switch
+    {
+        0 => "Trimbox never checks by itself. Use Check for updates above.",
+        1 => "Trimbox downloads new versions in the background. Restart to update when you are ready.",
+        _ => "Trimbox downloads new versions in the background and installs them when you close it.",
+    };
+
+    /// <summary>What the update card shows: the status line, the main button, and the download bar.</summary>
+    private void ShowUpdateCard(string status, string button, bool enabled, bool accent = false, int percent = -1)
+    {
+        if (_closing) return;
+        UpdateStatusText.Text = status;
+        UpdateCheckButton.Content = button;
+        UpdateCheckButton.IsEnabled = enabled;
+        UpdateCheckButton.Style = (Style)Application.Current.Resources[accent ? "AccentButtonStyle" : "DefaultButtonStyle"];
+        UpdateProgress.Visibility = percent == -2 || percent >= 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateProgress.IsIndeterminate = percent == -2;
+        if (percent >= 0) UpdateProgress.Value = percent;
+    }
+
+    private static string UpdateFailureText(Exception ex) => ex switch
+    {
+        HttpRequestException or System.Net.Sockets.SocketException or TimeoutException or TaskCanceledException =>
+            "Couldn't reach GitHub. Check your internet connection and try again.",
+        InvalidDataException => "The download didn't match its checksum, so it was thrown away. Try again.",
+        _ => "The update didn't finish. Try again in a few minutes.",
+    };
+
     private async Task CheckUpdatesAsync(bool manual = false)
     {
         if (_closing || _updateBusy || !_updater.IsInstalled || (!manual && _settings.UpdateMode == 0)) return;
         _updateBusy = true;
-        UpdateCheckButton.IsEnabled = false;
-        UpdateStatusText.Text = "Checking for updates…";
+        ShowUpdateCard("Checking for updates…", "Check for updates", enabled: false, percent: -2);
         try
         {
             var update = await _updater.CheckForUpdatesAsync().WaitAsync(_updateLifetime.Token);
             if (_closing) return;
             if (update == null)
             {
-                UpdateStatusText.Text = "You're up to date.";
+                ShowUpdateCard($"You're up to date. Checked at {DateTime.Now:t}.", "Check for updates", enabled: true);
                 return;
             }
             var release = update.TargetFullRelease;
             if (string.IsNullOrWhiteSpace(release.SHA256) || release.SHA256.Length != 64 || !release.SHA256.All(Uri.IsHexDigit))
                 throw new InvalidDataException("The release is missing a SHA-256 checksum.");
-            UpdateStatusText.Text = $"Downloading {release.Version}…";
-            await _updater.DownloadUpdatesAsync(update, cancelToken: _updateLifetime.Token);
-            if (_closing) return;
-            var pending = _updater.UpdatePendingRestart;
-            if (pending == null || !Equals(pending.Version, release.Version) ||
-                !string.Equals(pending.FileName, release.FileName, StringComparison.OrdinalIgnoreCase) ||
-                !await PackageMatchesAsync(release.FileName, release.SHA256))
-                throw new InvalidDataException("The downloaded package does not match the release checksum.");
+
+            string verified;
+            try { verified = await DownloadAndVerifyAsync(update, ignoreDeltas: false); }
+            catch (Exception ex) when (ex is not OperationCanceledException && update.DeltasToTarget is { Length: > 0 })
+            {
+                // The small download failed or did not check out: fetch the whole package instead, once
+                App.Event("update.delta_failed", ex.GetType().Name + ": " + ex.Message);
+                verified = await DownloadAndVerifyAsync(update, ignoreDeltas: true);
+            }
             if (_closing) return;
 
-            _settings.VerifiedUpdateSha256 = release.SHA256;
+            var pending = _updater.UpdatePendingRestart;
+            _settings.VerifiedUpdateSha256 = verified;
             _settings.VerifiedUpdateFileName = release.FileName;
             _settings.LatestUpdateNotes = release.NotesMarkdown;
             SetUpdateReady(pending);
@@ -158,13 +196,45 @@ public sealed partial class MainWindow
         catch (Exception ex)
         {
             App.Event("update.check_failed", ex.GetType().Name + ": " + ex.Message);
-            if (!_closing) UpdateStatusText.Text = "Updates are unavailable right now.";
+            ShowUpdateCard(UpdateFailureText(ex), "Try again", enabled: true);
+            // A failed check is tried again in half an hour, not four
+            if (_updateTimer != null) _updateTimer.Interval = TimeSpan.FromMinutes(30);
         }
         finally
         {
             _updateBusy = false;
-            if (!_closing) UpdateCheckButton.IsEnabled = true;
         }
+    }
+
+    /// <summary>
+    /// Downloads the update and returns the SHA-256 of the package now on disk. A full download must match the
+    /// published checksum. When Velopack builds the package from a small download (a delta), the finished file is
+    /// not byte-for-byte the one that was published (0.2.1-beta1 failed here: "does not match the release
+    /// checksum"), so the pieces Velopack checked are trusted and the finished file's own hash is kept, so a file
+    /// changed after this point is still caught when the update is applied.
+    /// </summary>
+    private async Task<string> DownloadAndVerifyAsync(UpdateInfo update, bool ignoreDeltas)
+    {
+        var release = update.TargetFullRelease;
+        bool delta = !ignoreDeltas && update.DeltasToTarget is { Length: > 0 };
+        ShowUpdateCard($"Downloading {release.Version}…", "Check for updates", enabled: false, percent: 0);
+        // A whole-package download: the same release with no deltas, so Velopack fetches the full file
+        var plan = ignoreDeltas ? new UpdateInfo(release, false, null, Array.Empty<VelopackAsset>()) : update;
+        await _updater.DownloadUpdatesAsync(plan,
+            percent => DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_updateBusy) ShowUpdateCard($"Downloading {release.Version}… {percent}%", "Check for updates", enabled: false, percent: percent);
+            }),
+            _updateLifetime.Token);
+        var pending = _updater.UpdatePendingRestart;
+        if (pending == null || !Equals(pending.Version, release.Version) ||
+            !string.Equals(pending.FileName, release.FileName, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The downloaded package is not the one that was announced.");
+        string hash = await HashPackageAsync(release.FileName);
+        if (hash.Length == 0) throw new InvalidDataException("The downloaded package could not be read.");
+        if (!string.Equals(hash, release.SHA256, StringComparison.OrdinalIgnoreCase) && !delta)
+            throw new InvalidDataException("The downloaded package does not match the release checksum.");
+        return hash;
     }
 
     private async Task RestoreVerifiedUpdateAsync()
@@ -181,16 +251,19 @@ public sealed partial class MainWindow
         catch (Exception ex) { App.Event("update.restore_failed", ex.GetType().Name); }
     }
 
-    private Task<bool> PackageMatchesAsync(string fileName, string expectedHash)
+    private async Task<bool> PackageMatchesAsync(string fileName, string expectedHash) =>
+        string.Equals(await HashPackageAsync(fileName), expectedHash, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>SHA-256 of a package in Velopack's packages folder (a bare file name only).</summary>
+    private Task<string> HashPackageAsync(string fileName)
     {
         if (string.IsNullOrWhiteSpace(fileName) || Path.GetFileName(fileName) != fileName)
-            return Task.FromResult(false);
+            return Task.FromResult("");
         return Task.Run(async () =>
         {
             string path = Path.Combine(Velopack.Locators.VelopackLocator.Current.PackagesDir, fileName);
             using var file = File.OpenRead(path);
-            string hash = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(file, _updateLifetime.Token));
-            return string.Equals(hash, expectedHash, StringComparison.OrdinalIgnoreCase);
+            return Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(file, _updateLifetime.Token));
         }, _updateLifetime.Token);
     }
 
@@ -200,8 +273,7 @@ public sealed partial class MainWindow
         _settings.PendingUpdateNoticeVersion = release.Version.ToString();
         SaveSettingsSoon();
         UpdateNotesButton.Visibility = string.IsNullOrWhiteSpace(_settings.LatestUpdateNotes) ? Visibility.Collapsed : Visibility.Visible;
-        UpdateStatusText.Text = $"{release.Version} is ready to install.";
-        UpdateCheckButton.Content = "Restart to update";
+        ShowUpdateCard($"{release.Version} is ready. Restart Trimbox to install it.", "Restart to update", enabled: true, accent: true);
     }
 
     private async Task ShowUpdateNotesAsync()

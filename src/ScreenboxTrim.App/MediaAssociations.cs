@@ -38,13 +38,61 @@ internal static class MediaAssociations
             int associationLevel, [MarshalAs(UnmanagedType.LPWStr)] out string progId);
     }
 
+    /// <summary>
+    /// The program Windows should start for a file. Installed, Velopack's launcher sits above the "current" folder
+    /// and survives updates; it is named after the app title (Trimbox.exe), not after the main exe. 0.2.0-beta1
+    /// pointed at ScreenboxTrim.exe in that folder, which does not exist, so Windows left the app out of its
+    /// "Open with" and Default apps lists (Thomas, 2026-12-05). Windows hides an app whose command file is missing.
+    /// </summary>
+    private static string Executable()
+    {
+        var current = new DirectoryInfo(AppContext.BaseDirectory);
+        if (current.Name.Equals("current", StringComparison.OrdinalIgnoreCase) && current.Parent != null)
+        {
+            string launcher = Path.Combine(current.Parent.FullName, Name + ".exe");
+            if (File.Exists(launcher)) return launcher;
+            string main = Path.Combine(current.FullName, "ScreenboxTrim.exe");
+            if (File.Exists(main)) return main;
+        }
+        return Environment.ProcessPath ?? throw new InvalidOperationException("The app executable path is unavailable.");
+    }
+
+    /// <summary>True when the saved registration is complete and points at a program that exists.</summary>
+    private static bool IsCurrent()
+    {
+        string executable = Executable();
+        using var user = Registry.CurrentUser;
+        using (var registered = user.OpenSubKey(RegisteredApplications))
+            if (registered?.GetValue(Name) as string != AppKey + @"\Capabilities") return false;
+        using (var capabilities = user.OpenSubKey(AppKey + @"\Capabilities"))
+            if (capabilities?.GetValue("ApplicationName") as string != Name) return false;
+        foreach (var (progId, extensions) in new[] { (VideoId, MediaFolder.VideoExtensions), (AudioId, MediaFolder.AudioExtensions) })
+        {
+            using var command = user.OpenSubKey($@"{Classes}\{progId}\shell\open\command");
+            if (command?.GetValue("") as string != $"\"{executable}\" \"%1\"") return false;
+            foreach (string extension in extensions)
+            {
+                using var openWith = user.OpenSubKey($@"{Classes}\{extension}\OpenWithProgids");
+                if (openWith?.GetValue(progId) == null) return false;
+            }
+        }
+        return File.Exists(executable);
+    }
+
+    /// <summary>
+    /// Writes the registration again when it is missing or wrong (the install hook did not run, an older version
+    /// wrote a bad path, or something cleaned the keys). Called when an installed copy starts.
+    /// </summary>
+    public static bool EnsureRegistered()
+    {
+        if (IsCurrent()) return false;
+        Register();
+        return true;
+    }
+
     public static void Register()
     {
-        // Velopack runs hooks from current. The root launcher survives updates.
-        var current = new DirectoryInfo(AppContext.BaseDirectory);
-        string executable = current.Name.Equals("current", StringComparison.OrdinalIgnoreCase) && current.Parent != null
-            ? Path.Combine(current.Parent.FullName, "ScreenboxTrim.exe")
-            : Environment.ProcessPath ?? throw new InvalidOperationException("The app executable path is unavailable.");
+        string executable = Executable();
 
         using var user = Registry.CurrentUser;
         using var capabilities = user.CreateSubKey(AppKey + @"\Capabilities");

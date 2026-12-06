@@ -21,9 +21,13 @@ internal sealed class DiagnosticLog : IDisposable
     public string Folder { get; }
     public string? FilePath { get; private set; }
 
-    public DiagnosticLog(string root, string metadata, long partLimit = 4 * 1024 * 1024)
+    private readonly bool _toDisk;
+
+    /// <param name="toDisk">False in the installed app (Thomas, 2026-12-06: no logs stored on the PC): records stay in memory and feed only the crash report. True for scripted test runs (SCREENBOXTRIM_HOME set).</param>
+    public DiagnosticLog(string root, string metadata, bool toDisk, long partLimit = 4 * 1024 * 1024)
     {
         _root = root;
+        _toDisk = toDisk;
         Folder = Path.Combine(root, "Logs");
         _metadata = metadata;
         _partLimit = partLimit;
@@ -55,6 +59,7 @@ internal sealed class DiagnosticLog : IDisposable
                 });
                 _recent.Enqueue(line);
                 while (_recent.Count > 40) _recent.Dequeue();
+                if (!_toDisk) return;
                 if (FilePath == null || _partBytes >= _partLimit)
                 {
                     Directory.CreateDirectory(Folder);
@@ -79,6 +84,7 @@ internal sealed class DiagnosticLog : IDisposable
         {
             if (_disposed) return;
             string report = $"{DateTimeOffset.Now:O} [{where}]\nSession: {_session}\nBuild: {_metadata}\nMedia: {_media}\nContext: {_context}\nSession log: {FilePath}\n{exception}\nRecent actions (up to 40):\n" + string.Join("\n", _recent) + "\n\n";
+            if (!_toDisk) return;
             try { Directory.CreateDirectory(_root); File.AppendAllText(Path.Combine(_root, "crash.log"), report); } catch { }
             try { Directory.CreateDirectory(Folder); File.AppendAllText(Path.Combine(Folder, "crash-" + _session + ".txt"), report); } catch { }
         }

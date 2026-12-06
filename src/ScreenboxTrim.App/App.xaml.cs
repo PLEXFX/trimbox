@@ -13,7 +13,9 @@ public partial class App : Application
     {
         var assembly = typeof(App).Assembly;
         string build = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? assembly.GetName().Version?.ToString();
-        _diagnostics = new DiagnosticLog(DataDir, $"Trimbox {build}; built={File.GetLastWriteTimeUtc(assembly.Location):O}; {RuntimeInformation.FrameworkDescription}; {RuntimeInformation.OSDescription}; {RuntimeInformation.ProcessArchitecture}");
+        bool logToDisk = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SCREENBOXTRIM_HOME"));
+        if (!logToDisk) RemoveOldLogs();
+        _diagnostics = new DiagnosticLog(DataDir, $"Trimbox {build}; built={File.GetLastWriteTimeUtc(assembly.Location):O}; {RuntimeInformation.FrameworkDescription}; {RuntimeInformation.OSDescription}; {RuntimeInformation.ProcessArchitecture}", logToDisk);
         // Register before XAML initialization, so early failures are captured too. Fatal exceptions remain fatal.
         UnhandledException += (_, e) => Crash("UI thread", e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
@@ -46,7 +48,20 @@ public partial class App : Application
         catch { return old; }
         return dir;
     });
-    public static string LogsDir => _diagnostics?.Folder ?? Path.Combine(DataDir, "Logs");
+    /// <summary>The installed app keeps no log files (Thomas, 2026-12-06). Earlier versions left a Logs folder and crash.log; they are deleted at start.</summary>
+    private static void RemoveOldLogs()
+    {
+        try
+        {
+            string dir = DataDir;
+            Task.Run(() =>
+            {
+                try { Directory.Delete(Path.Combine(dir, "Logs"), true); } catch { }
+                try { File.Delete(Path.Combine(dir, "crash.log")); } catch { }
+            });
+        }
+        catch { }
+    }
     public static void Trace(string message) => _diagnostics?.Write("trace", message);
     public static void Event(string name, string message) => _diagnostics?.Write(name, message);
     public static void Context(string context) => _diagnostics?.SetContext(context);

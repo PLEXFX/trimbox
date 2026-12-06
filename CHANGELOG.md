@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1-beta2 - 2026-12-06
+
+- Fixed updates that downloaded but then said updates were unavailable. If a small update can't be used, the whole package is downloaded instead.
+- The update area in Settings shows download progress, says clearly what went wrong, and tries again on its own after a failed check. Automatic update choices have plainer names.
+- Trimbox now shows up in Windows' Open with list and in Default apps. It repairs its file-type entries itself when it starts.
+- Removed the About card and the Open logs folder button. Trimbox no longer keeps log files on your PC, and deletes the old ones.
+
 ## 0.2.1-beta1 - 2026-12-06
 
 - Choose how far the Left and Right arrows skip: 5 seconds as before, or 1, 3, 5 or any number of frames (1 to 60). Set it with a slider or a number box in Settings > Playback, or from the player's More menu under Arrow key step. Both stay in sync.

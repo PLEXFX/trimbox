@@ -1262,16 +1262,6 @@ public sealed partial class MainWindow : Window
 
     // ---------- menus ----------
 
-    private void OpenLogsFolder()
-    {
-        try
-        {
-            Directory.CreateDirectory(App.LogsDir);
-            Process.Start(new ProcessStartInfo(App.LogsDir) { UseShellExecute = true });
-        }
-        catch (Exception ex) { App.Log("Open logs folder", ex); ShowToast("Could not open the logs folder."); }
-    }
-
     private void TrackMenu(MenuFlyout menu)
     {
         menu.Opened += (_, _) => _menusOpen++;

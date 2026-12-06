@@ -59,7 +59,6 @@ public sealed partial class MainWindow
         HomeWelcomeOpenButton.Click += async (_, _) => await PickAsync();
         WireMusic();
         ResetFolderButton.Click += (_, _) => { _settings.RecommendedFolder = null; SaveSettingsSoon(); ShowSettingsValues(); LoadRecent(); };
-        LogsButton.Click += (_, _) => OpenLogsFolder();
         WireReports();
         var version = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
         int plus = version.IndexOf('+');

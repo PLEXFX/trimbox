@@ -490,18 +490,27 @@
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                     <FontIcon Glyph="&#xE895;" Style="{StaticResource SettingIcon}" />
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                        <TextBlock Text="App updates" Style="{StaticResource SettingTitle}" />
+                                        <TextBlock x:Name="VersionText" Text="Trimbox" Style="{StaticResource SettingTitle}" />
                                         <TextBlock x:Name="UpdateStatusText" Style="{StaticResource SettingDescription}" />
+                                        <ProgressBar x:Name="UpdateProgress" Visibility="Collapsed" Minimum="0" Maximum="100" HorizontalAlignment="Left" Width="280" Margin="0,8,0,0" AutomationProperties.Name="Update download progress" />
                                     </StackPanel>
-                                    <StackPanel Grid.Column="2" Spacing="6" VerticalAlignment="Center">
-                                        <ComboBox x:Name="UpdateModePicker" MinWidth="136" AutomationProperties.Name="Automatic updates">
-                                            <ComboBoxItem Content="Off" />
-                                            <ComboBoxItem Content="Download only" />
-                                            <ComboBoxItem Content="Install when I quit" />
-                                        </ComboBox>
-                                        <Button x:Name="UpdateCheckButton" Content="Check for updates" />
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                         <Button x:Name="UpdateNotesButton" Content="What's new" Visibility="Collapsed" />
+                                        <Button x:Name="UpdateCheckButton" Content="Check for updates" />
                                     </StackPanel>
+                                </Grid>
+                                <Grid Style="{StaticResource SettingCard}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <FontIcon Glyph="&#xE72C;" Style="{StaticResource SettingIcon}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="Automatic updates" Style="{StaticResource SettingTitle}" />
+                                        <TextBlock x:Name="UpdateModeDescription" Style="{StaticResource SettingDescription}" />
+                                    </StackPanel>
+                                    <ComboBox x:Name="UpdateModePicker" Grid.Column="2" MinWidth="220" VerticalAlignment="Center" AutomationProperties.Name="Automatic updates">
+                                        <ComboBoxItem Content="Off" />
+                                        <ComboBoxItem Content="Download, then I choose when" />
+                                        <ComboBoxItem Content="Download and install when I quit" />
+                                    </ComboBox>
                                 </Grid>
 
                                 <TextBlock x:Name="PrivacyGroup" Text="Privacy" Style="{StaticResource SettingGroup}" />
@@ -513,17 +522,6 @@
                                         <TextBlock Text="Helps fix crashes. Sends what went wrong, the app and Windows version, and whether each run crashed. Never file names, folders, video titles or links." Style="{StaticResource SettingDescription}" />
                                     </StackPanel>
                                     <ToggleSwitch x:Name="ReportsToggle" Grid.Column="2" MinWidth="0" OnContent="On" OffContent="Off" AutomationProperties.Name="Send crash reports" />
-                                </Grid>
-
-                                <TextBlock Text="About" Style="{StaticResource SettingGroup}" />
-                                <Grid Style="{StaticResource SettingCard}">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                    <FontIcon Glyph="&#xE946;" Style="{StaticResource SettingIcon}" />
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                        <TextBlock x:Name="VersionText" Text="Trimbox" Style="{StaticResource SettingTitle}" />
-                                        <TextBlock Text="Logs help find the cause when something goes wrong." Style="{StaticResource SettingDescription}" />
-                                    </StackPanel>
-                                    <Button x:Name="LogsButton" Grid.Column="2" Content="Open logs folder" VerticalAlignment="Center" />
                                 </Grid>
                             </StackPanel>
                         </ScrollViewer>
