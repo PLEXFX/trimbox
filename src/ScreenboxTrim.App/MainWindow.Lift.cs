@@ -7,8 +7,9 @@ using Microsoft.UI.Xaml.Input;
 
 namespace ScreenboxTrim;
 
-// Hover pop out (Thomas, 2026-11-27): video cards, folder cards and Settings cards rise 4 px over 150 ms while the
-// mouse is on them, and drop back when it leaves. A card's own edge light moves with it.
+// Hover pop out (Thomas, 2026-11-27): video cards and folder cards rise 4 px over 200 ms while the mouse is on
+// them, and drop back when it leaves. A card's own edge light moves with it. (Settings cards no longer rise: they
+// fade their fill like Windows' Settings, see WireSettingsCards.)
 //
 // The element that listens to the mouse never moves, only what is inside it (or the card inside a host), so the
 // hover area stays put: a card that moved out from under the mouse would drop, come back, and flicker.

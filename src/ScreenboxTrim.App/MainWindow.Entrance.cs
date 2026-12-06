@@ -1,4 +1,5 @@
 using System.Numerics;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -8,49 +9,84 @@ namespace ScreenboxTrim;
 // Page entrances (Thomas, 2026-11-27, round 2). Screenbox's own code switches pages with no animation; the motion
 // seen in the installed app is its card grids, whose items rise and fade in one after another when a page loads.
 // Here the same happens to the cards and rows of Home, Videos and Music, and to Settings' options (a 50 px rise,
-// like Screenbox's Settings). Driven frame by frame (Translation and Opacity of each item), so the cards keep
-// their own press and hover motion.
+// like Screenbox's Settings). Composition animations on each item's Translation and Opacity (off the UI thread),
+// so the cards keep their own press and hover motion.
 public sealed partial class MainWindow
 {
-    private const int EnterStaggerMs = 28, EnterRiseMs = 340, EnterMaxDelayMs = 300, EnterMaxItems = 18;
+    private const int EnterStaggerMs = 28, EnterRiseMs = 320, EnterMaxDelayMs = 300;
 
     private int _enterToken;
     private List<UIElement> _entering = new();
+    private readonly List<(UIElement Item, ICompositionAnimationBase Fade, ICompositionAnimationBase Slide)> _enterAnims = new();
 
     /// <summary>Stops a running entrance and leaves its items exactly where they belong.</summary>
     private void CancelEntrance()
     {
         ++_enterToken;
+        foreach (var (item, fade, slide) in _enterAnims)
+        {
+            try { item.StopAnimation(fade); item.StopAnimation(slide); } catch { }
+        }
+        _enterAnims.Clear();
         foreach (var item in _entering) { item.Opacity = 1; item.Translation = Vector3.Zero; }
         _entering = new List<UIElement>();
     }
 
-    /// <summary>Items rise <paramref name="fromY"/> px while fading in, 28 ms apart (the first few only; the rest follow together).</summary>
+    /// <summary>
+    /// Every item rises <paramref name="fromY"/> px while fading in, one after another. The whole set always fits in
+    /// 300 ms of stagger (28 ms apart for a few items, tighter for many), so the last card is never left out or
+    /// held back (Thomas, 2026-12-05: the two bottom Settings cards did not animate because only the first 18 items did).
+    /// Runs on the compositor, so a slow first layout of the page cannot make it stutter.
+    /// </summary>
     private void EnterStaggered(List<UIElement> items, float fromY)
     {
         CancelEntrance();
         if (!Animate || _accessibility.HighContrast || items.Count == 0) return;
-        if (items.Count > EnterMaxItems) items = items.GetRange(0, EnterMaxItems);
         int token = _enterToken;
         _entering = items;
-        int lastDelay = Math.Min((items.Count - 1) * EnterStaggerMs, EnterMaxDelayMs);
-        int total = EnterRiseMs + lastDelay;
-        App.Event("motion.enter", $"items={items.Count}; from={fromY:0}");
-        Motion.Drive(total, p =>
+        int step = items.Count > 1 ? Math.Min(EnterStaggerMs, EnterMaxDelayMs / (items.Count - 1)) : 0;
+        App.Event("motion.enter", $"items={items.Count}; from={fromY:0}; step={step}");
+        try
         {
-            double elapsed = p * total;
+            var compositor = CompositionTarget.GetCompositorForCurrentThread();
+            var ease = compositor.CreateCubicBezierEasingFunction(new Vector2(0.33f, 1f), new Vector2(0.68f, 1f));
+            var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
             for (int i = 0; i < items.Count; i++)
             {
-                double local = Math.Clamp((elapsed - Math.Min(i * EnterStaggerMs, EnterMaxDelayMs)) / EnterRiseMs, 0, 1);
-                double eased = Motion.CubicOutAt(local);
-                items[i].Opacity = eased;
-                items[i].Translation = new Vector3(0, (float)(fromY * (1 - eased)), 0);
+                var item = items[i];
+                var delay = TimeSpan.FromMilliseconds(i * step);
+                // Start pose in the same frame, so the item never shows its finished pose before it begins
+                item.Opacity = 0;
+                item.Translation = new Vector3(0, fromY, 0);
+                var fade = compositor.CreateScalarKeyFrameAnimation();
+                fade.Target = "Opacity";
+                fade.InsertKeyFrame(0f, 0f);
+                fade.InsertKeyFrame(1f, 1f, ease);
+                fade.Duration = TimeSpan.FromMilliseconds(EnterRiseMs);
+                fade.DelayTime = delay;
+                fade.DelayBehavior = AnimationDelayBehavior.SetInitialValueBeforeDelay;
+                var slide = compositor.CreateVector3KeyFrameAnimation();
+                slide.Target = "Translation";
+                slide.InsertKeyFrame(0f, new Vector3(0, fromY, 0));
+                slide.InsertKeyFrame(1f, Vector3.Zero, ease);
+                slide.Duration = TimeSpan.FromMilliseconds(EnterRiseMs);
+                slide.DelayTime = delay;
+                slide.DelayBehavior = AnimationDelayBehavior.SetInitialValueBeforeDelay;
+                item.StartAnimation(fade);
+                item.StartAnimation(slide);
+                _enterAnims.Add((item, fade, slide));
             }
-        }, () =>
+            batch.End();
+            batch.Completed += (_, _) =>
+            {
+                if (token == _enterToken) CancelEntrance();
+            };
+        }
+        catch (Exception ex)
         {
-            if (token != _enterToken) return;
+            App.Log("enter staggered", ex);
             CancelEntrance();
-        }, () => token == _enterToken, Motion.Curve.Linear);
+        }
     }
 
     /// <summary>The cards (and folder cards, and song rows) on a page, in reading order, so they can enter one after another.</summary>

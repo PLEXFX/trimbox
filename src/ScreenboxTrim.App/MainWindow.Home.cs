@@ -153,31 +153,31 @@ public sealed partial class MainWindow
         App.Event("nav.page", tag);
         UpdateChrome();
         if (!animate || !changed || !Animate) return;
-        if (tag == "settings") EnterStaggered(SettingsContent.Children.Where(c => c.Visibility == Visibility.Visible).ToList(), 50f);
+        if (tag == "settings") EnterStaggered(SettingsContent.Children.Where(c => c.Visibility == Visibility.Visible).ToList(), 32f);
         else if (tag is "home" or "videos" or "music") EnterStaggered(CollectCards(PageFor(tag)), 40f);
     }
 
-    /// <summary>The Settings cards themselves (each now sits in a host that stays put while the card rises).</summary>
-    private readonly List<Grid> _settingsCards = new();
-
     /// <summary>
-    /// Each Settings card rises 4 px on hover (MainWindow.Lift.cs). The old white box that faded in inside the card on
-    /// hover is gone (Thomas, 2026-11-27: "the rectangle"). A host that does not move listens to the mouse, so the
-    /// card cannot rise out from under it.
+    /// Settings cards behave like Windows 11's own Settings (Thomas, 2026-12-05: match stock Windows Settings, and the
+    /// 2 px rise plus lit edge felt notchy): nothing moves, the card's fill just fades one step lighter while the
+    /// mouse is on it (Windows' SettingsCard hover fill, ControlFillColorSecondary) and fades back when it leaves.
+    /// The fade is a brush transition on the card itself, so a quick pass over several cards stays smooth.
     /// </summary>
     private void WireSettingsCards()
     {
         var cardStyle = (Style)Root.Resources["SettingCard"];
+        var hover = (Microsoft.UI.Xaml.Media.Brush)Root.Resources["SettingCardHoverBrush"];
         foreach (var card in SettingsContent.Children.OfType<Grid>().Where(g => g.Style == cardStyle).ToList())
         {
-            int index = SettingsContent.Children.IndexOf(card);
-            var host = new Grid { Margin = card.Margin };
-            card.Margin = new Thickness(0);
-            SettingsContent.Children.RemoveAt(index);
-            host.Children.Add(card);
-            SettingsContent.Children.Insert(index, host);
-            _settingsCards.Add(card);
-            WireLift(host, card, distance: 2f);
+            var rest = card.Background;
+            if (Animate) card.BackgroundTransition = new BrushTransition { Duration = TimeSpan.FromMilliseconds(167) };
+            card.PointerEntered += (_, e) =>
+            {
+                if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) card.Background = hover;
+            };
+            card.PointerExited += (_, _) => card.Background = rest;
+            card.PointerCanceled += (_, _) => card.Background = rest;
+            card.PointerCaptureLost += (_, _) => card.Background = rest;
         }
     }
 

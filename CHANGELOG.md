@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2-beta2 - 2026-12-05
+
+- The last two cards in Settings (Automatic updates and Send crash reports) now slide in with the rest of the page.
+- Settings opens more smoothly, and the cards fade in one after another.
+- Settings cards now brighten softly under the mouse like the ones in Windows Settings, instead of lifting.
+
 ## 0.2.1-beta2 - 2026-12-06
 
 - Fixed updates that downloaded but then said updates were unavailable. If a small update can't be used, the whole package is downloaded instead.

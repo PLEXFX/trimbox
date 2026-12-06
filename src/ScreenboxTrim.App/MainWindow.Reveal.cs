@@ -34,10 +34,7 @@ public sealed partial class MainWindow
             MiniBarShadow.RenderTransform = new TranslateTransform();
             MiniBar.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => MiniBarShadow.Visibility = MiniBar.Visibility);
             MiniBar.RegisterPropertyChangedCallback(FrameworkElement.MarginProperty, (_, _) => MiniBarShadow.Margin = MiniBar.Margin);
-            // Every Settings card and notices
-            // Brighter, whiter light on cards and Settings cards (Thomas, 2026-11-27): centre 0xD0 (was 0x66, then 0xB0)
-            foreach (var card in _settingsCards)
-                AddEdge(new RevealEdge(card, 4f, 60f, 0xD0, PagesShowing));
+            // Notices. Settings cards have no lit edge any more: they follow Windows' own Settings (2026-12-05), see WireSettingsCards
             AddEdge(new RevealEdge(Toast, 8f, 70f, 0xA8));
             // The "make Trimbox your default player" notice on Home
             AddEdge(new RevealEdge(DefaultPlayerNotice, 6f, 70f, 0xA8, () => PagesShowing() && HomePage.Visibility == Visibility.Visible && DefaultPlayerNotice.IsOpen));
