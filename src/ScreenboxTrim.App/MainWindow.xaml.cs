@@ -408,8 +408,6 @@ public sealed partial class MainWindow : Window
         App.MediaContext(path);
         App.Context("Opening video");
         App.Event("open.request", path);
-        // Only the kind of file is counted, never its name
-        Telemetry.Track("opened", new() { ["type"] = MediaFolder.AudioExtensions.Contains(Path.GetExtension(path).ToLowerInvariant()) ? "music" : "video" });
         var openCts = _openCts = new CancellationTokenSource();
         int generation = ++_openGeneration;
         var clipReady = _clipReady = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);

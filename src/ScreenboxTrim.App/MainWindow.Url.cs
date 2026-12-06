@@ -270,7 +270,6 @@ public sealed partial class MainWindow
             RestartIdle();
         }
         if (saved == null) return;
-        Telemetry.Track("downloaded", new() { ["format"] = audioOnly ? "mp3" : "mp4" }); // never the link
         OpenFile(saved);
         ShowToast($"Saved to Downloads: {Path.GetFileName(saved)}", "Show", () =>
         {

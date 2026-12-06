@@ -76,7 +76,6 @@ public sealed partial class MainWindow
                 _settings.VerifiedUpdateFileName = null;
                 SaveSettingsSoon();
                 ShowToast($"Updated to {version}.", "What's new", ShowUpdateNotesAsync);
-                Telemetry.Track("updated");
             }
 
             if (_verifiedUpdate == null) await RestoreVerifiedUpdateAsync();

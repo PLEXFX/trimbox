@@ -144,7 +144,7 @@
                                 <InfoBar.ActionButton><Button x:Name="DefaultPlayerNoticeButton" Content="Open Default apps" /></InfoBar.ActionButton>
                             </InfoBar>
                             <InfoBar x:Name="ReportsNotice" IsOpen="False" IsClosable="False" Title="Help improve Trimbox"
-                                     Message="Send crash reports and usage counts? No file names, folders, video titles or links. You can change this in Settings."
+                                     Message="Send crash reports when something goes wrong? They never include file names, folders, video titles or links. You can change this in Settings."
                                      Severity="Informational">
                                 <InfoBar.Content>
                                     <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,12">
@@ -488,10 +488,10 @@
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                     <FontIcon Glyph="&#xE9D9;" Style="{StaticResource SettingIcon}" />
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                        <TextBlock Text="Send crash reports and usage counts" Style="{StaticResource SettingTitle}" />
-                                        <TextBlock Text="Helps fix crashes and shows which features get used. Sends the app and Windows version and what went wrong. Never file names, folders, video titles or links." Style="{StaticResource SettingDescription}" />
+                                        <TextBlock Text="Send crash reports" Style="{StaticResource SettingTitle}" />
+                                        <TextBlock Text="Helps fix crashes. Sends what went wrong, the app and Windows version, and whether each run crashed. Never file names, folders, video titles or links." Style="{StaticResource SettingDescription}" />
                                     </StackPanel>
-                                    <ToggleSwitch x:Name="ReportsToggle" Grid.Column="2" MinWidth="0" OnContent="On" OffContent="Off" AutomationProperties.Name="Send crash reports and usage counts" />
+                                    <ToggleSwitch x:Name="ReportsToggle" Grid.Column="2" MinWidth="0" OnContent="On" OffContent="Off" AutomationProperties.Name="Send crash reports" />
                                 </Grid>
 
                                 <TextBlock Text="About" Style="{StaticResource SettingGroup}" />

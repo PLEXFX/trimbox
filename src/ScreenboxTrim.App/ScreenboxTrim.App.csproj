@@ -39,6 +39,11 @@
   <ItemGroup>
     <ProjectReference Include="..\ScreenboxTrim.Engine\ScreenboxTrim.Engine.csproj" />
   </ItemGroup>
+  <!-- Crash reports: only official builds get the Sentry key (BuildInstaller.ps1 passes it from the git-ignored
+       sentry.dsn file). Source builds have none, so they never send anything. -->
+  <ItemGroup Condition="'$(TrimboxSentryDsn)' != ''">
+    <AssemblyMetadata Include="SentryDsn" Value="$(TrimboxSentryDsn)" />
+  </ItemGroup>
   <ItemGroup>
     <Content Include="ScreenboxTrim.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ScreenboxTrim.TitleIcon.png" CopyToOutputDirectory="PreserveNewest" />

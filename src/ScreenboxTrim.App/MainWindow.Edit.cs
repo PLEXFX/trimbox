@@ -727,7 +727,6 @@ public sealed partial class MainWindow
                 _closedForSwap = true;
             });
             App.Event("save.complete", $"mode={swap.Mode}; elapsedMs={watch.ElapsedMilliseconds}; oldBytes={swap.OldSize}; newBytes={swap.NewSize}");
-            Telemetry.Track("saved", new() { ["kind"] = kind.ToString(), ["mode"] = swap.Mode.ToString() });
             _lastSwap = swap.CanUndo ? swap : null;
             // The file changed, so an old resume spot no longer matches it
             if (swap.Mode != SaveMode.Copy) _settings.RememberPosition(original, 0);

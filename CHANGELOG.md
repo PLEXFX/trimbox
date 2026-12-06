@@ -9,7 +9,7 @@
 - Video cards show the length on the picture.
 - Notices sit just above whatever is at the bottom of the window and move smoothly when it changes.
 - Sharper taskbar icon.
-- Optional crash reports and usage counts, off unless you turn them on. See PRIVACY.md.
+- Optional crash reports, off unless you turn them on. See PRIVACY.md.
 - Updates download only what changed when you are one version behind.
 
 ## 0.1.0-beta.4 - 2026-11-27

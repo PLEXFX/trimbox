@@ -91,7 +91,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Crash reports and usage counts are off until the person says yes: once on Home ("Send reports" / "No thanks"),
+    /// Crash reports are off until the person says yes: once on Home ("Send reports" / "No thanks"),
     /// or any time in Settings > Privacy. Builds without keys (source builds) hide both and send nothing.
     /// </summary>
     private void WireReports()
@@ -108,12 +108,11 @@ public sealed partial class MainWindow
             _loadingSettings = true;
             ReportsToggle.IsOn = on;
             _loadingSettings = false;
-            if (on) Telemetry.Track("reports_turned_on");
         }
         ReportsYesButton.Click += (_, _) => Choose(true);
         ReportsNoButton.Click += (_, _) => Choose(false);
+        if (Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_SENTRY") == "1") RunSentryTest();
         ReportsToggle.Toggled += (_, _) => { if (!_loadingSettings) Choose(ReportsToggle.IsOn); };
-        Telemetry.Track("app_started");
     }
 
     // ---------- the left menu ----------

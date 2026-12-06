@@ -68,7 +68,7 @@ public sealed class Settings
         .Select(Path.TrimEndingDirectorySeparator).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
     public bool DefaultPlayerNoticeDismissed { get; set; }
-    /// <summary>Crash reports and usage counts (Telemetry.cs). Null = not asked yet, so it stays off.</summary>
+    /// <summary>Crash reports (Telemetry.cs). Null = not asked yet, so it stays off.</summary>
     public bool? ShareReports { get; set; }
     public int UpdateMode { get; set; } = 2;
     public string LatestUpdateNotes { get; set; }

@@ -22,7 +22,7 @@ Trimbox updates itself. By default a new version downloads in the background and
 
 ## Privacy
 
-Trimbox works offline and has no account. Crash reports and usage counts are **off unless you turn them on**. See [PRIVACY.md](PRIVACY.md) for exactly what is and isn't sent.
+Trimbox works offline and has no account. Crash reports are **off unless you turn them on**. See [PRIVACY.md](PRIVACY.md) for exactly what is and isn't sent.
 
 ## Build from source
 
@@ -32,7 +32,7 @@ Needs the [.NET 10 SDK](https://dotnet.microsoft.com/download). Visual Studio is
 2. Run `Build.bat`. The app is built to `src\ScreenboxTrim.App\bin\x64\Release\net10.0-windows10.0.19041.0\win-x64\ScreenboxTrim.exe`.
 3. `BuildInstaller.ps1` makes the installer and update packages with [Velopack](https://velopack.io).
 
-Source builds never send crash reports or usage counts: the reporting keys are only filled in for official releases.
+Source builds never send crash reports: the Sentry key is only added to official releases (from a local `sentry.dsn` file that is never committed).
 
 ### Layout
 

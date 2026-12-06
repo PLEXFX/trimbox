@@ -17,7 +17,14 @@ if (!(Test-Path -LiteralPath $vpk)) {
 }
 
 $payload = "publish/app/$version"
-dotnet publish $project -c Release -p:Platform=x64 "-p:Version=$Version" -r win-x64 --self-contained true -o $payload
+# Crash reports: official builds carry the Sentry key from the git-ignored sentry.dsn file (never committed)
+$publishArgs = @()
+if (Test-Path -LiteralPath 'sentry.dsn') {
+    $dsn = (Get-Content -Raw -LiteralPath 'sentry.dsn').Trim()
+    if ($dsn -notmatch '^https://[0-9a-f]+@[\w.-]+\.sentry\.io/\d+$') { throw 'sentry.dsn does not look like a Sentry DSN.' }
+    $publishArgs += "-p:TrimboxSentryDsn=$dsn"
+} else { Write-Warning 'No sentry.dsn file: this build cannot send crash reports.' }
+dotnet publish $project -c Release -p:Platform=x64 "-p:Version=$Version" -r win-x64 --self-contained true -o $payload @publishArgs
 if ($LASTEXITCODE -ne 0) { throw 'Trimbox publish failed.' }
 
 $payloadPath = (Resolve-Path -LiteralPath $payload).Path

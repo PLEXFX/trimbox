@@ -2,14 +2,14 @@
 
 Trimbox has no account and works offline. Your videos, music and settings never leave your PC.
 
-## Crash reports and usage counts (off unless you turn them on)
+## Crash reports (off unless you turn them on)
 
 The first time you open Trimbox, Home asks whether to send them. You can change your answer any time in **Settings → Privacy**. Until you say yes, nothing is sent.
 
-When on, Trimbox sends:
+When on, Trimbox sends to [Sentry](https://sentry.io):
 
-- **Crash reports** to [Sentry](https://sentry.io): what went wrong and where in Trimbox's code, the Trimbox version and the Windows version.
-- **Usage counts** to [Aptabase](https://aptabase.com): that the app started, and simple actions such as "opened a video", "saved a cut", "downloaded an MP3", or "updated". Each run gets a random id that is never reused.
+- **Crash reports:** what went wrong and where in Trimbox's code, the Trimbox version and the Windows version.
+- **Sessions:** that the app was opened and whether that run ended normally or crashed, with an anonymous id for this install. This shows how many people use each version and how often it crashes. Nothing about what you watched or did is included.
 
 Trimbox never sends file names, folder paths, video or song titles, links you paste, your PC's name or your Windows user name. Text is scrubbed before it leaves: any file path, link, or your user name is replaced by a placeholder.
 

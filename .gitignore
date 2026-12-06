@@ -19,3 +19,6 @@ tools/yt-dlp.exe
 .env.*
 *.secrets.json
 settings.json
+
+# Sentry key for official release builds only (read by BuildInstaller.ps1)
+sentry.dsn

@@ -1,0 +1,7 @@
+<Project>
+  <!-- Builds record "/trimbox/..." instead of the folder they were built in, so program files, crash reports and
+       stack traces never carry the builder's Windows user name or folders. -->
+  <PropertyGroup>
+    <PathMap>$(MSBuildThisFileDirectory)=/trimbox/</PathMap>
+  </PropertyGroup>
+</Project>

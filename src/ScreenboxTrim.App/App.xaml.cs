@@ -15,8 +15,12 @@ public partial class App : Application
         string build = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? assembly.GetName().Version?.ToString();
         _diagnostics = new DiagnosticLog(DataDir, $"Trimbox {build}; built={File.GetLastWriteTimeUtc(assembly.Location):O}; {RuntimeInformation.FrameworkDescription}; {RuntimeInformation.OSDescription}; {RuntimeInformation.ProcessArchitecture}");
         // Register before XAML initialization, so early failures are captured too. Fatal exceptions remain fatal.
-        UnhandledException += (_, e) => { Log("UI thread", e.Exception); Telemetry.Flush(); };
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => { Log("Background; terminating=" + e.IsTerminating, e.ExceptionObject as Exception); Telemetry.Flush(); };
+        UnhandledException += (_, e) => Crash("UI thread", e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            if (e.IsTerminating) Crash("Background", e.ExceptionObject as Exception);
+            else Log("Background", e.ExceptionObject as Exception);
+        };
         TaskScheduler.UnobservedTaskException += (_, e) => Log("Unobserved task", e.Exception);
         // Before any window or media controls, so Windows shows the app's name instead of "Unknown app"
         AppIdentity.Apply();
@@ -51,6 +55,13 @@ public partial class App : Application
     {
         _diagnostics?.Exception(where, ex);
         Telemetry.Error(where, ex); // only when the person turned crash reports on
+    }
+
+    /// <summary>The app is going down: logged locally and, if reports are on, sent as a crash before it closes.</summary>
+    private static void Crash(string where, Exception ex)
+    {
+        _diagnostics?.Exception(where + "; terminating", ex);
+        Telemetry.Error(where, ex, fatal: true);
     }
     public static void FinishDiagnostics() => _diagnostics?.Dispose();
 
