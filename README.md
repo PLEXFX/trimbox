@@ -4,7 +4,7 @@
 
 **[Download Trimbox for Windows (x64)](https://github.com/PLEXFX/trimbox/releases/download/v0.3.9-beta1/Trimbox-Setup.exe)** · [Release notes and checksum](https://github.com/PLEXFX/trimbox/releases/tag/v0.3.9-beta1)
 
-![Illustration of the Trimbox player showing a desert-road clip, seek bar, and playback controls](docs/media/trimbox-playback.png)
+![Illustration of the Trimbox player showing a coastal-road clip, seek bar, and playback controls](docs/media/trimbox-playback.png)
 
 *Illustrated previews use synthetic footage. They are not screenshots.*
 
