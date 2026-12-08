@@ -14,12 +14,9 @@ Open a video and press **E** to enter Trim. Move the playhead to each end of the
 
 ![Illustrated Trim timeline with the middle of three sections marked Removed and a Save cut button](docs/media/trimbox-trim.png)
 
-<details>
-<summary>Watch the illustrated trim demo</summary>
+### See the cut in action
 
 ![Animated illustration showing two cuts, marking the middle section for removal, and the Save cut control](docs/media/trimbox-trim.gif)
-
-</details>
 
 ## Make a smaller copy
 
@@ -29,12 +26,9 @@ Use **Save cut and compress** from the menu next to **Save cut** to compress onl
 
 ![Illustrated Compress panel with Social selected, an under-20 MB target, and Save copy](docs/media/trimbox-social.png)
 
-<details>
-<summary>Watch the illustrated Social compression demo</summary>
+### See Social compression in action
 
 ![Animated illustration switching from Quality to Social, choosing Save copy, and seeing a copy confirmation](docs/media/trimbox-social.gif)
-
-</details>
 
 ## Also in Trimbox
 
