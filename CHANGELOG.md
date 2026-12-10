@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2-beta1 (2026-12-09)
+
+- Videos opened from File Explorer reveal the first picture sooner. In-app transitions are unchanged.
+
 ## 0.4.1-beta1 (2026-12-09)
 
 - Double-clicking a video in File Explorer opens the player directly without flashing the Home menu.

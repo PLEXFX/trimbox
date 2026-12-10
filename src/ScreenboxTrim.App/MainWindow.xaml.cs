@@ -492,7 +492,7 @@ public sealed partial class MainWindow : Window
         CancelExpandWait();
         ShowRingSoon(hidden: stayMini);
         SetAudioMode(path, poster, generation);
-        ShowOpeningCover(poster, _isAudio);
+        ShowOpeningCover(poster, _isAudio, directLaunch);
         RefreshCaptionsButton();
         _siblings = new();
         _folderTask = ScanClipFolderAsync(path, generation, clipReady.Task, openCts.Token);

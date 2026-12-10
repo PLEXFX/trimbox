@@ -24,11 +24,13 @@ public sealed partial class MainWindow
     private DispatcherQueueTimer _coverTimer, _ringTimer, _expandWaitTimer, _coverHideTimer, _posterHideTimer;
     private int _expandWaitGeneration = -1;
     private TaskCompletionSource _openMotionDone;
-    private const int CoverFadeMs = 200, ExpandWaitMs = 450, RingDelayMs = 350;
+    private int _coverFadeMs = CoverFadeMs;
+    private const int CoverFadeMs = 200, DirectCoverFadeMs = 80, ExpandWaitMs = 450, RingDelayMs = 350;
 
     /// <summary>OpenFile: the thumbnail (or a black cover) goes over the video area until the first picture is drawn.</summary>
-    private void ShowOpeningCover(ImageSource poster, bool audio)
+    private void ShowOpeningCover(ImageSource poster, bool audio, bool directLaunch)
     {
+        _coverFadeMs = directLaunch && poster == null ? DirectCoverFadeMs : CoverFadeMs;
         ++_coverToken;
         if (audio)
         {
@@ -93,17 +95,17 @@ public sealed partial class MainWindow
     {
         _coverTimer?.Stop();
         Volatile.Write(ref _coverWaiting, 0);
-        App.Event("open.reveal", $"poster={Poster.Visibility}; cover={PictureCover.Visibility}; sinceOpenMs={_openWatch?.ElapsedMilliseconds}");
+        App.Event("open.reveal", $"poster={Poster.Visibility}; cover={PictureCover.Visibility}; sinceOpenMs={_openWatch?.ElapsedMilliseconds}; fadeMs={(Animate ? _coverFadeMs : 0)}");
         FadeOutPoster();
         if (PictureCover.Visibility != Visibility.Visible) return;
         int token = ++_coverToken;
         if (!Animate) { PictureCover.Visibility = Visibility.Collapsed; return; }
-        PictureCover.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(CoverFadeMs) };
+        PictureCover.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(_coverFadeMs) };
         PictureCover.Opacity = 0;
         // Held in a field: a timer only a local variable points at can be collected before it fires
         _coverHideTimer?.Stop();
         _coverHideTimer = DispatcherQueue.CreateTimer();
-        _coverHideTimer.Interval = TimeSpan.FromMilliseconds(CoverFadeMs + 30);
+        _coverHideTimer.Interval = TimeSpan.FromMilliseconds(_coverFadeMs + 30);
         _coverHideTimer.IsRepeating = false;
         _coverHideTimer.Tick += (t, _) =>
         {
