@@ -25,7 +25,7 @@ public sealed partial class MainWindow
     private int _expandWaitGeneration = -1;
     private TaskCompletionSource _openMotionDone;
     private int _coverFadeMs = CoverFadeMs;
-    private const int CoverFadeMs = 200, DirectCoverFadeMs = 80, ExpandWaitMs = 450, RingDelayMs = 350;
+    private const int CoverFadeMs = 200, DirectCoverFadeMs = 140, ExpandWaitMs = 450, RingDelayMs = 350;
 
     /// <summary>OpenFile: the thumbnail (or a black cover) goes over the video area until the first picture is drawn.</summary>
     private void ShowOpeningCover(ImageSource poster, bool audio, bool directLaunch)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3-beta1 (2026-12-09)
+
+- A smoother, more noticeable video fade when opening from File Explorer. Playback still begins as soon as the picture is ready.
+
 ## 0.4.2-beta1 (2026-12-09)
 
 - Videos opened from File Explorer reveal the first picture sooner. In-app transitions are unchanged.
