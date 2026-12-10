@@ -48,6 +48,8 @@
         <!-- Opacity 0 until a video shows full size or in the bottom player. -->
         <Grid x:Name="VideoHost" Background="#000000" Opacity="0">
             <vlc:VideoView x:Name="Video" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+            <!-- Black until the new clip's first picture is drawn, then it fades away (MainWindow.Opening.cs) -->
+            <Border x:Name="PictureCover" Background="#000000" Visibility="Collapsed" IsHitTestVisible="False" />
             <!-- The video's thumbnail, shown the moment it is opened, until the first frame plays -->
             <Image x:Name="Poster" Stretch="Uniform" Visibility="Collapsed" IsHitTestVisible="False" />
             <!-- Music has no picture: show the cover art instead (shrinks to fit the bottom player) -->
@@ -672,7 +674,7 @@
         </Grid>
 
         <!-- Controls overlay -->
-        <Grid x:Name="ControlsOverlay" VerticalAlignment="Bottom" RequestedTheme="Dark" Background="#000000" Padding="16,0,16,12" Visibility="Collapsed">
+        <Grid x:Name="ControlsOverlay" VerticalAlignment="Bottom" RequestedTheme="Dark" Background="Transparent" Padding="16,0,16,12" Visibility="Collapsed">
             <Grid.Resources>
                 <!-- Quiet buttons: no fill until hovered, like Screenbox's player buttons -->
                 <SolidColorBrush x:Key="ButtonBackground" Color="Transparent" />
@@ -721,11 +723,18 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
+            <!-- The black behind the controls, on its own layer so opening and closing Trim can slide its top edge with
+                 the strip instead of the whole panel jumping to its new height in one frame (Thomas, 2026-12-09) -->
+            <Border x:Name="ControlsBackdrop" Grid.RowSpan="3" Margin="-16,0,-16,-12" Background="#000000" IsHitTestVisible="False">
+                <Border.RenderTransform><TranslateTransform /></Border.RenderTransform>
+            </Border>
+
             <!-- Edit toolbar (only in edit mode) -->
             <Grid x:Name="EditBar" Grid.Row="1" Visibility="Collapsed" Padding="0,10,0,12" ColumnSpacing="12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel x:Name="EditTools" Grid.Column="0" Orientation="Horizontal" Spacing="2">
@@ -772,7 +781,24 @@
                 <TextBlock x:Name="EditSummary" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="8,0,0,0"
                            FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"
                            Typography.NumeralAlignment="Tabular" />
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+                <!-- Timeline zoom (Thomas, 2026-12-09): out, a slider, in, the level, and Fit once zoomed. Ctrl+scroll on the strip too. -->
+                <StackPanel x:Name="ZoomGroup" Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" Margin="0,0,6,0">
+                    <Button x:Name="ZoomOutButton" Style="{StaticResource PlayerButton}" MinWidth="32" Width="32" Padding="0" IsEnabled="False"
+                            AutomationProperties.Name="Zoom out of the timeline" ToolTipService.ToolTip="Zoom out (Ctrl+-, or Ctrl+scroll)">
+                        <FontIcon Glyph="&#xE71F;" FontSize="14" />
+                    </Button>
+                    <Slider x:Name="ZoomSlider" Width="92" Minimum="0" Maximum="100" StepFrequency="0.5" VerticalAlignment="Center" Margin="4,0"
+                            IsThumbToolTipEnabled="False" AutomationProperties.Name="Timeline zoom" />
+                    <Button x:Name="ZoomInButton" Style="{StaticResource PlayerButton}" MinWidth="32" Width="32" Padding="0"
+                            AutomationProperties.Name="Zoom in on the timeline" ToolTipService.ToolTip="Zoom in (Ctrl+=, or Ctrl+scroll)">
+                        <FontIcon Glyph="&#xE8A3;" FontSize="14" />
+                    </Button>
+                    <TextBlock x:Name="ZoomText" Text="1×" Width="40" VerticalAlignment="Center" TextAlignment="Center" FontSize="12"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" Typography.NumeralAlignment="Tabular" />
+                    <Button x:Name="ZoomFitButton" Style="{StaticResource PlayerButton}" Content="Fit" Opacity="0" IsHitTestVisible="False" IsTabStop="False"
+                            AutomationProperties.Name="Show the whole video" ToolTipService.ToolTip="Show the whole video (Ctrl+0)" />
+                </StackPanel>
+                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6">
                     <!-- Save with a choice (Thomas, 2026-12-05, Spec v11): the main part saves the cut, the arrow offers
                          "Save cut and compress", one step and one new file. Two accent buttons joined into one shape. -->
                     <StackPanel x:Name="SaveGroup" Orientation="Horizontal" Spacing="1">

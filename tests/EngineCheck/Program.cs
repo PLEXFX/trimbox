@@ -521,5 +521,79 @@ Console.WriteLine($"hardware HEVC encoder: {hw}");
     Check("cancel stops the save and keeps the original", cancelled && new FileInfo(victim).Length == before && !Directory.GetFiles(work, ".*screenbox-trim*").Any());
 }
 
+static async Task RunFfmpeg(string ffmpeg, string[] arguments)
+{
+    var psi = new System.Diagnostics.ProcessStartInfo(ffmpeg) { UseShellExecute = false, CreateNoWindow = true };
+    foreach (var a in arguments) psi.ArgumentList.Add(a);
+    using var p = System.Diagnostics.Process.Start(psi)!;
+    await p.WaitForExitAsync();
+    if (p.ExitCode != 0) throw new InvalidOperationException("ffmpeg could not make the test file");
+}
+
+// ---------------- Compress: sound and subtitles a new file type cannot hold (2026-12-09) ----------------
+if (!logicOnly && !diagnosticsOnly)
+{
+    MediaInfo With(string[] audio, string[] subs) => new(10, 64, 64, "h264", 1) { AudioCodecs = audio, SubtitleCodecs = subs };
+    var (a1, s1) = MediaTools.CompressStreams(With(new[] { "aac" }, new[] { "subrip" }), ".mp4");
+    Check("mp4: AAC sound is copied and text subtitles kept", a1.SequenceEqual(new[] { "-c:a", "copy" }) && s1 == "mov_text");
+    var (a2, _) = MediaTools.CompressStreams(With(new[] { "wmav2" }, Array.Empty<string>()), ".mp4");
+    Check("mp4: WMV sound becomes AAC", a2.Contains("aac"));
+    var (a3, _) = MediaTools.CompressStreams(With(new[] { "pcm_s16le" }, Array.Empty<string>()), ".mov");
+    Check("mov: PCM sound is copied", a3.SequenceEqual(new[] { "-c:a", "copy" }));
+    var (_, s4) = MediaTools.CompressStreams(With(new[] { "aac" }, new[] { "hdmv_pgs_subtitle" }), ".mp4");
+    Check("mp4: picture subtitles are left out instead of failing", s4 == null);
+    var (a5, s5) = MediaTools.CompressStreams(With(new[] { "vorbis" }, new[] { "hdmv_pgs_subtitle" }), ".mkv");
+    Check("mkv: everything is copied", a5.SequenceEqual(new[] { "-c:a", "copy" }) && s5 == "copy");
+
+    foreach (var (name, make) in new[]
+    {
+        ("wmv-wma.wmv", new[] { "-c:v", "wmv2", "-c:a", "wmav2" }),
+        ("avi-pcm.avi", new[] { "-c:v", "mpeg4", "-c:a", "pcm_s16le" }),
+    })
+    {
+        var odd = Path.Combine(work, name);
+        await RunFfmpeg(tools.Ffmpeg, new[] { "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30", "-f", "lavfi", "-i", "sine=frequency=440",
+            "-t", "4", "-shortest" }.Concat(make).Append(odd).ToArray());
+        string? error = null;
+        try
+        {
+            var swap = await new Saver(tools).RunAsync(new SaveRequest(odd, SaveKind.Compress, null, 50, false), null, null, CancellationToken.None);
+            var outInfo = await tools.ProbeAsync(swap.NewPath);
+            Check($"compress works on {name} (sound kept)", outInfo.HasAudio && outInfo.VideoCodec == "hevc", outInfo.AudioCodecs.FirstOrDefault() ?? "no sound");
+            File.Delete(swap.NewPath);
+        }
+        catch (Exception ex) { error = ex.Message; Check($"compress works on {name} (sound kept)", false, error); }
+    }
+
+    // A 10-bit 4:2:2 picture, which many graphics card encoders refuse: compress must still finish (on the processor if needed)
+    var pro = Path.Combine(work, "pro-422.mov");
+    await RunFfmpeg(tools.Ffmpeg, new[] { "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30", "-t", "3",
+        "-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le", pro });
+    try
+    {
+        var swap = await new Saver(tools).RunAsync(new SaveRequest(pro, SaveKind.Compress, null, 50, Hardware: true), null, null, CancellationToken.None);
+        Check("compress finishes when the graphics card encoder refuses the file", File.Exists(swap.NewPath));
+        File.Delete(swap.NewPath);
+    }
+    catch (Exception ex) { Check("compress finishes when the graphics card encoder refuses the file", false, ex.Message); }
+}
+
+// ---------------- Permanent replace puts the new file in place first ----------------
+if (!logicOnly && !diagnosticsOnly)
+{
+    var orig = Path.Combine(work, "perm.mp4");
+    var made = Path.Combine(work, ".perm.screenbox-trim.mp4");
+    File.WriteAllText(orig, "old"); File.WriteAllText(made, "new");
+    var swap = FileSwap.Replace(orig, made, orig, permanent: true);
+    Check("permanent replace with the same name swaps in the new file", File.ReadAllText(orig) == "new" && !File.Exists(made) && !swap.CanUndo);
+    var orig2 = Path.Combine(work, "perm2.mov");
+    var made2 = Path.Combine(work, ".perm2.screenbox-trim.mp4");
+    var target2 = Path.Combine(work, "perm2.mp4");
+    File.WriteAllText(orig2, "old"); File.WriteAllText(made2, "new");
+    FileSwap.Replace(orig2, made2, target2, permanent: true);
+    Check("permanent replace to a new name keeps the new file and removes the old", File.ReadAllText(target2) == "new" && !File.Exists(orig2) && !File.Exists(made2));
+    File.Delete(orig); File.Delete(target2);
+}
+
 Console.WriteLine(failures == 0 ? "ALL PASSED" : $"{failures} FAILED");
 return failures;

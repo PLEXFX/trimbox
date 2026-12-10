@@ -136,11 +136,15 @@ public sealed partial class MainWindow
             SearchContent.Children.Add(group);
         }
         if (videos.Count == 0 && songs.Count == 0)
-            SearchContent.Children.Add(new TextBlock
+        {
+            var nothing = new TextBlock
             {
                 Text = "Nothing matches “" + query + "”. Try fewer or shorter words.", TextWrapping = TextWrapping.Wrap,
                 Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-            });
+            };
+            SearchContent.Children.Add(nothing);
+            RiseIn(nothing, 8, 260);
+        }
         App.Event("search.results", $"videos={videos.Count}; songs={songs.Count}");
         SearchScroll.ChangeView(null, 0, null, true);
         SelectNav("search", animate: true);

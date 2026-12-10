@@ -41,7 +41,15 @@ public sealed partial class MainWindow
         };
 
         foreach (var s in DefaultSpeeds) SpeedCombo.Items.Add(s == 1f ? "Normal" : s.ToString("0.##") + "×");
-        ResumeToggle.Toggled += (_, _) => { if (_loadingSettings) return; _settings.ResumePlayback = ResumeToggle.IsOn; if (!ResumeToggle.IsOn) _settings.Positions.Clear(); SaveSettingsSoon(); };
+        // Off hides and ignores the saved spots instead of erasing them, so switching it back on brings them back (2026-12-09)
+        ResumeToggle.Toggled += (_, _) =>
+        {
+            if (_loadingSettings) return;
+            _settings.ResumePlayback = ResumeToggle.IsOn;
+            SaveSettingsSoon();
+            foreach (var video in _videoCache.Values) video.PositionChanged();
+            _librarySignature = null;
+        };
         KeepPlayingToggle.Toggled += (_, _) => { if (_loadingSettings) return; _settings.KeepPlayingInBar = KeepPlayingToggle.IsOn; SaveSettingsSoon(); };
         HoverPreviewToggle.Toggled += (_, _) => { if (_loadingSettings) return; _settings.HoverPreview = HoverPreviewToggle.IsOn; SaveSettingsSoon(); };
         ReplaceToggle.Toggled += (_, _) => { if (_loadingSettings) return; _settings.ReplaceOriginal = ReplaceToggle.IsOn; App.Event("settings.replace", ReplaceToggle.IsOn.ToString()); SaveSettingsSoon(); };
@@ -96,7 +104,9 @@ public sealed partial class MainWindow
     /// </summary>
     private void WireReports()
     {
-        Telemetry.Apply(_settings.ShareReports == true);
+        // The Sentry test needs reports running before it sends; normal starts set them up beside the window
+        if (Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_SENTRY") == "1") Telemetry.Apply(_settings.ShareReports == true);
+        else Telemetry.ApplyInBackground(_settings.ShareReports == true);
         PrivacyGroup.Visibility = PrivacyCard.Visibility = Telemetry.Available ? Visibility.Visible : Visibility.Collapsed;
         ReportsNotice.IsOpen = Telemetry.Available && _settings.ShareReports == null;
         void Choose(bool on)
@@ -239,6 +249,7 @@ public sealed partial class MainWindow
         _previews?.Dispose();
         _previews = null;
         HideOpening();
+        DropCover();
         HideToast();
         _mini = false;
         ++_shellMotion;
@@ -292,11 +303,23 @@ public sealed partial class MainWindow
         ReportsToggle.IsOn = _settings.ShareReports == true;
         int speed = Array.FindIndex(DefaultSpeeds, s => Math.Abs(s - _settings.DefaultSpeed) < 0.01f);
         SpeedCombo.SelectedIndex = speed < 0 ? Array.IndexOf(DefaultSpeeds, 1f) : speed;
-        FolderText.Text = _settings.RecommendedFolderOrDefault;
         ResetFolderButton.Visibility = string.IsNullOrEmpty(_settings.RecommendedFolder) ? Visibility.Collapsed : Visibility.Visible;
-        MusicFolderText.Text = _settings.MusicFolderOrDefault;
         ResetMusicFolderButton.Visibility = string.IsNullOrEmpty(_settings.MusicFolder) ? Visibility.Collapsed : Visibility.Visible;
         _loadingSettings = false;
+        _ = ShowFolderTextsAsync();
+    }
+
+    /// <summary>The folder lines check the disk, which can hang on an offline network drive, so that runs off the window's thread.</summary>
+    private async Task ShowFolderTextsAsync()
+    {
+        try
+        {
+            var (videos, music) = await Task.Run(() => (_settings.RecommendedFolderOrDefault, _settings.MusicFolderOrDefault));
+            if (_closing) return;
+            FolderText.Text = videos;
+            MusicFolderText.Text = music;
+        }
+        catch (Exception ex) { App.Log("settings folders", ex); }
     }
 
     private async Task PickRecentFolderAsync(bool addToLibrary = false)
@@ -336,7 +359,7 @@ public sealed partial class MainWindow
         if (!video) { TitleOverlay.Opacity = 1; TitleOverlay.Visibility = Visibility.Visible; }
         if (video)
         {
-            TitleText.Text = Path.GetFileName(_path);
+            SwapText(TitleText, Path.GetFileName(_path));
             SubtitleText.Visibility = Visibility.Collapsed;
         }
         else { ShowAppTitle(); SubtitleText.Visibility = Visibility.Collapsed; }

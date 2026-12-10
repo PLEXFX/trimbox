@@ -108,6 +108,7 @@ public sealed partial class MainWindow : Window
         WireMediaControls();
 
         Closed += OnClosed;
+        AppWindow.Closing += OnWindowClosing;
         // Buttons the narrower window drops or brings back slide the others into place (MainWindow.Pages.cs)
         Root.SizeChanged += (_, _) => { SlideRearranged(UpdateCompactLabels); UpdateTitleInsets(); };
         // Notices follow whatever is at the bottom: the player's controls (and their size) or the bottom player
@@ -138,7 +139,35 @@ public sealed partial class MainWindow : Window
             onLoaded = (_, _) => { Root.Loaded -= onLoaded; OpenFile(startupFile); };
             Root.Loaded += onLoaded;
         }
+        // Videos double-clicked while Trimbox is open come here instead of starting a second app (SingleInstance.cs)
+        RoutedEventHandler listen = null;
+        listen = (_, _) =>
+        {
+            Root.Loaded -= listen;
+            SingleInstance.OnOpen(file => DispatcherQueue.TryEnqueue(() => OpenFromAnotherStart(file)));
+        };
+        Root.Loaded += listen;
     }
+
+    /// <summary>Another start of Trimbox handed over its file (empty: it was only started): come to the front and play it.</summary>
+    private void OpenFromAnotherStart(string file)
+    {
+        if (_closing) return;
+        App.Event("instance.handoff", string.IsNullOrEmpty(file) ? "no file" : file);
+        try
+        {
+            if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter) presenter.Restore();
+            Activate();
+            SetForegroundWindow(WindowNative.GetWindowHandle(this));
+        }
+        catch (Exception ex) { App.Log("bring to front", ex); }
+        if (string.IsNullOrEmpty(file)) return;
+        if (_saving) { ShowToast("Finish or cancel the save first, then open the video again.", seconds: 6); return; }
+        OpenFile(file);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hwnd);
 
     private PreviewFrames _previews;
     private TaskCompletionSource<string> _clipReady;
@@ -188,6 +217,7 @@ public sealed partial class MainWindow : Window
     {
         App.Event("window.close", "Closing window");
         _closing = true;
+        SingleInstance.Stop();
         CloseUpdates();
         _uiSettings.AnimationsEnabledChanged -= OnAnimationSettingChanged;
         _openCts?.Cancel();
@@ -336,7 +366,10 @@ public sealed partial class MainWindow : Window
             RunScrubTestOnce();
             RunSnapTestOnce();
             RunCutPackTestOnce();
+            RunPopupsTestOnce();
             RunRecoverTestOnce();
+            RunTrimToolsTestOnce();
+            RunTrimMotionTestOnce();
             App.Event("player.playing", $"generation={_openGeneration}; totalOpenMs={_openWatch?.ElapsedMilliseconds}");
             if (_isAudio || !_autoplayOnPlaying) _clipReady?.TrySetResult("playing");
         }
@@ -350,9 +383,9 @@ public sealed partial class MainWindow : Window
 
     private void HideOpening()
     {
-        OpeningRing.IsActive = false;
-        OpeningRing.Visibility = Visibility.Collapsed;
-        FadeOutPoster();
+        HideRing();
+        // The picture stays until the first frame is really drawn (MainWindow.Opening.cs)
+        CoverAfterPlaying();
     }
 
     private async void OnEndReached()
@@ -428,10 +461,10 @@ public sealed partial class MainWindow : Window
         TimeText.Text = "Opening...";
         _ended = false;
         bool stayMini = _mini && !showPlayer;
-        OpeningRing.Visibility = stayMini ? Visibility.Collapsed : Visibility.Visible;
-        OpeningRing.IsActive = true;
+        CancelExpandWait();
+        ShowRingSoon(hidden: stayMini);
         SetAudioMode(path, poster, generation);
-        if (_isAudio) Poster.Visibility = Visibility.Collapsed; else ShowPosterNow(poster);
+        ShowOpeningCover(poster, _isAudio);
         RefreshCaptionsButton();
         _siblings = new();
         _folderTask = ScanClipFolderAsync(path, generation, clipReady.Task, openCts.Token);
@@ -444,7 +477,9 @@ public sealed partial class MainWindow : Window
         ResetSeek(startMs);
 
         // Opening from a page slides the page away to reveal the player, as in Screenbox
-        if (stayMini) UpdateMiniBar(); else ExpandToPlayer(animate: true);
+        if (stayMini) UpdateMiniBar();
+        else if (ShouldWaitForPicture(poster)) BeginExpandWait(generation);
+        else ExpandToPlayer(animate: true);
         if (resumed) ShowOsd("Resumed at " + MediaFolder.FormatTime(startMs / 1000.0));
         ShowControls();
         UpdateMediaStatus();
@@ -459,6 +494,7 @@ public sealed partial class MainWindow : Window
         try
         {
             await ready.WaitAsync(ct);
+            await WaitForOpenMotionAsync(ct);
             return await Task.Run(() =>
             {
                 var watch = Stopwatch.StartNew();
@@ -479,6 +515,7 @@ public sealed partial class MainWindow : Window
         try
         {
             string trigger = await ready.WaitAsync(ct);
+            await WaitForOpenMotionAsync(ct);
             if (_closing || generation != _openGeneration || ct.IsCancellationRequested) return;
             App.Event("open.background", $"generation={generation}; trigger={trigger}");
             _ = ShowMediaInfoAsync(path, generation);
@@ -606,6 +643,7 @@ public sealed partial class MainWindow : Window
             var watch = Stopwatch.StartNew();
             bool software = _softwareDecode.Contains(path);
             App.Event("player.open.start", $"generation={generation}; processorDecode={software}");
+            MarkPlayStart();
             bool ok = await Task.Run(() =>
             {
                 ct.ThrowIfCancellationRequested();
@@ -1175,10 +1213,14 @@ public sealed partial class MainWindow : Window
         }
 
         bool onSlider = e.OriginalSource is Slider;
+        // Trim's timeline zoom: Ctrl and + or -, Ctrl+0 for the whole video (plain + and - stay volume)
+        if (_editing && ctrl && HandleZoomKey(key)) { e.Handled = true; return; }
         bool handled = true;
         switch (key)
         {
             case VirtualKey.O when ctrl: _ = PickAsync(); break;
+            case VirtualKey.I when !ctrl && !shift: MarkAtPlayhead(start: true); break;
+            case VirtualKey.O when !shift: MarkAtPlayhead(start: false); break;
             case VirtualKey.Space:
             case VirtualKey.K when !ctrl:
             case VirtualKey.P when !shift && !ctrl:

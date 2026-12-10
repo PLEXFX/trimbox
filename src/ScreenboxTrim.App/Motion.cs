@@ -9,7 +9,7 @@ public static class Motion
 {
     public const int EnterMs = 180, ExitMs = 140;
     /// <summary>Opening and closing Trim: a little softer than the other motion, still without overshoot.</summary>
-    public const int TrimEnterMs = 220, TrimExitMs = 180;
+    public const int TrimEnterMs = 260, TrimExitMs = 220;
 
     /// <summary>Strong ease-out (0.23, 1, 0.32, 1): starts fast, settles without overshoot. A delay holds the start value first.</summary>
     public static DoubleAnimationUsingKeyFrames Anim(DependencyObject target, string property, double from, double to, int ms, int delayMs = 0)

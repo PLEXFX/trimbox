@@ -26,6 +26,9 @@ internal static class Program
             .OnBeforeUninstallFastCallback(_ => { if (!testUpdate) MediaAssociations.Unregister(); })
             .Run();
 
+        // Trimbox is already open: hand it this file and quit (SingleInstance.cs)
+        if (SingleInstance.HandOff(args)) return 0;
+
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Application.Start(_ =>
         {

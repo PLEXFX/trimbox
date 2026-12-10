@@ -24,6 +24,7 @@ public sealed partial class MainWindow
         StartPagesTest();
         StartPaneTest();
         StartLinkTest();
+        StartCardOpenTest();
     }
 
     private void AddButtonEdge(FrameworkElement button, FrameworkElement page)

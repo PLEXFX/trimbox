@@ -62,38 +62,8 @@ public sealed partial class MainWindow
     private async void LoadRecent()
     {
         int generation = ++_recentGeneration;
-        string folder = _settings.RecommendedFolderOrDefault;
-        var roots = _settings.VideoLibraryRoots();
         var played = (_settings.RecentlyPlayed ?? new()).ToList();
         var watch = Stopwatch.StartNew();
-        List<FileInfo> files;
-        List<FileInfo> playedFiles;
-        var directories = new List<string>();
-        try
-        {
-            (files, playedFiles, directories) = await Task.Run(() =>
-            {
-                var options = new EnumerationOptions
-                {
-                    RecurseSubdirectories = true, MaxRecursionDepth = 4, IgnoreInaccessible = true,
-                    AttributesToSkip = System.IO.FileAttributes.Hidden | System.IO.FileAttributes.System,
-                };
-                var existing = roots.Where(Directory.Exists).ToList();
-                var rootFolders = existing.SelectMany(root => string.Equals(root, folder, StringComparison.OrdinalIgnoreCase)
-                    ? Directory.EnumerateDirectories(root, "*", new EnumerationOptions { IgnoreInaccessible = true })
-                    : new[] { root }).Distinct(StringComparer.OrdinalIgnoreCase)
-                    .OrderBy(path => Path.GetFileName(path), StringComparer.CurrentCultureIgnoreCase).ToList();
-                var found = existing.SelectMany(root => Directory.EnumerateFiles(root, "*", options)).Where(MediaFolder.IsVideo)
-                    .Distinct(StringComparer.OrdinalIgnoreCase).Select(p => new FileInfo(p))
-                    .OrderByDescending(f => f.LastWriteTimeUtc).Take(MaxLibraryVideos).ToList();
-                var recent = played.Where(File.Exists).Select(p => new FileInfo(p)).ToList();
-                return (found, recent, rootFolders);
-            });
-        }
-        catch (Exception ex) { App.Log("recent", ex); files = new(); playedFiles = new(); }
-        if (generation != _recentGeneration || _closing) return;
-        App.Event("home.recent", $"elapsedMs={watch.ElapsedMilliseconds}; videos={files.Count}; played={playedFiles.Count}");
-
         var videos = new Dictionary<string, RecentVideo>(StringComparer.OrdinalIgnoreCase);
         // Cards reuse the same item (and its loaded thumbnail and length) across refreshes, so a refresh never
         // shows blank pictures that then pop back in. A changed file (new size or date) gets a fresh item.
@@ -106,18 +76,66 @@ public sealed partial class MainWindow
             return videos[f.FullName] = v;
         }
 
-        // Home is Screenbox's: one Recent grid. The video you stopped part way through (the old Continue card) is
-        // simply its first card, with its progress line, so it is put first.
-        var cont = playedFiles.FirstOrDefault(f => !string.Equals(f.FullName, _path, StringComparison.OrdinalIgnoreCase) && _settings.Positions.TryGetValue(f.FullName, out var ms) && ms > 0);
-        var playedAll = playedFiles.Where(f => cont == null || !string.Equals(f.FullName, cont.FullName, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (cont != null) playedAll.Insert(0, cont);
+        // First load: Home's Recent row needs only the videos played here, so it shows before the (possibly long)
+        // scan of the video folders finishes (2026-12-09). The full pass below keeps these cards when nothing changed.
+        if (_homeRecentKey == null && played.Count > 0)
+        {
+            List<FileInfo> quick;
+            try { quick = await Task.Run(() => PlayedFiles(played)); }
+            catch (Exception ex) { App.Log("recent quick", ex); quick = new(); }
+            if (generation != _recentGeneration || _closing) return;
+            if (_homeRecentKey == null && quick.Count > 0)
+            {
+                ShowHomeRecent(RecentOrder(quick).Select(Get).ToList(), folderFound: true);
+                App.Event("home.recent_quick", $"elapsedMs={watch.ElapsedMilliseconds}; played={quick.Count}");
+            }
+        }
+
+        string folder = null;
+        bool folderFound = false;
+        List<FileInfo> files;
+        List<FileInfo> playedFiles;
+        var directories = new List<string>();
+        try
+        {
+            // Every folder check runs here, off the window's thread: an offline network folder can take seconds to answer
+            (folder, folderFound, files, playedFiles, directories) = await Task.Run(() =>
+            {
+                string main = _settings.RecommendedFolderOrDefault;
+                var roots = _settings.VideoLibraryRoots();
+                var options = new EnumerationOptions
+                {
+                    RecurseSubdirectories = true, MaxRecursionDepth = 4, IgnoreInaccessible = true,
+                    AttributesToSkip = System.IO.FileAttributes.Hidden | System.IO.FileAttributes.System,
+                };
+                var existing = roots.Where(Directory.Exists).ToList();
+                var rootFolders = existing.SelectMany(root => string.Equals(root, main, StringComparison.OrdinalIgnoreCase)
+                    ? Directory.EnumerateDirectories(root, "*", new EnumerationOptions { IgnoreInaccessible = true })
+                    : new[] { root }).Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(path => Path.GetFileName(path), StringComparer.CurrentCultureIgnoreCase).ToList();
+                // Names starting with a dot are Trimbox's own unfinished save files (".clip.screenbox-trim.mp4"), never videos to show
+                var found = existing.SelectMany(root => Directory.EnumerateFiles(root, "*", options))
+                    .Where(p => MediaFolder.IsVideo(p) && !Path.GetFileName(p).StartsWith('.'))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Select(p => new FileInfo(p))
+                    .OrderByDescending(f => f.LastWriteTimeUtc).Take(MaxLibraryVideos).ToList();
+                return (main, Directory.Exists(main), found, PlayedFiles(played), rootFolders);
+            });
+        }
+        catch (Exception ex) { App.Log("recent", ex); files = new(); playedFiles = new(); }
+        if (generation != _recentGeneration || _closing) return;
+        App.Event("home.recent", $"elapsedMs={watch.ElapsedMilliseconds}; videos={files.Count}; played={playedFiles.Count}");
+        folder ??= Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+
+        var playedAll = RecentOrder(playedFiles);
+        var cont = !_settings.ResumePlayback ? null : playedAll.FirstOrDefault(f => _settings.Positions.TryGetValue(f.FullName, out var ms) && ms > 0
+            && !string.Equals(f.FullName, _path, StringComparison.OrdinalIgnoreCase));
         var recent = playedAll.Select(Get).ToList();
         // Search looks through every video the pages know about (MainWindow.Search.cs)
         _searchVideos = files.Concat(playedFiles).Select(Get).Distinct().ToList();
 
         // Same files and order as last time (going back from the player, mostly): keep the cards and only redraw
         // their progress lines, so nothing is torn down and built again
-        string signature = LibrarySignature(folder, files, playedAll, cont) + string.Join("|", directories);
+        string signature = LibrarySignature(folder, folderFound, files, playedAll, cont) + string.Join("|", directories);
         if (signature == _librarySignature)
         {
             App.Event("home.recent_kept", "Nothing changed; progress lines redrawn");
@@ -126,42 +144,70 @@ public sealed partial class MainWindow
         else
         {
             _librarySignature = signature;
-            RebuildLibrary(folder, files, directories, recent, Get);
+            RebuildLibrary(folder, folderFound, files, directories, recent, Get);
         }
 
-        // Thumbnails: the Recent cards first. Other cards load theirs when they scroll into view.
+        // Thumbnails: the Recent cards first, four at a time (ThumbnailGate; awaiting each one in turn loaded them
+        // one by one). Other cards load theirs when they scroll into view.
         foreach (var item in recent)
         {
-            if (generation != _recentGeneration || _closing) return;
             if (item.ThumbnailRequested) continue;
             item.ThumbnailRequested = true;
-            await LoadThumbnailAsync(item);
+            _ = LoadThumbnailAsync(item);
         }
     }
 
     private string _librarySignature;
+    /// <summary>The videos Home's Recent row was built from, so a later pass with the same list keeps the cards.</summary>
+    private string _homeRecentKey;
+
+    /// <summary>The played videos that still exist. Any thread.</summary>
+    private static List<FileInfo> PlayedFiles(List<string> played) =>
+        played.Where(File.Exists).Select(p => new FileInfo(p)).ToList();
+
+    /// <summary>
+    /// Home is Screenbox's: one Recent grid. The video you stopped part way through (the old Continue card) is
+    /// simply its first card, with its progress line, so it is put first.
+    /// </summary>
+    private List<FileInfo> RecentOrder(List<FileInfo> playedFiles)
+    {
+        var cont = !_settings.ResumePlayback ? null : playedFiles.FirstOrDefault(f => !string.Equals(f.FullName, _path, StringComparison.OrdinalIgnoreCase) && _settings.Positions.TryGetValue(f.FullName, out var ms) && ms > 0);
+        var ordered = playedFiles.Where(f => cont == null || !string.Equals(f.FullName, cont.FullName, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (cont != null) ordered.Insert(0, cont);
+        return ordered;
+    }
+
+    /// <summary>Home's Recent row and its welcome text. Rebuilds the row only when its videos changed.</summary>
+    private void ShowHomeRecent(List<RecentVideo> recent, bool folderFound)
+    {
+        string key = string.Join("|", recent.Select(v => v.Path + "," + v.Size + "," + v.Modified.Ticks));
+        if (key != _homeRecentKey)
+        {
+            _homeRecentKey = key;
+            HomeRows.Children.Clear();
+            if (recent.Count > 0) HomeRows.Children.Add(BuildRow("Recent", null, recent));
+        }
+        HomeWelcome.Visibility = HomeRows.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        HomeWelcomeText.Text = folderFound
+            ? "Open a video or song, or drop one anywhere in this window. Videos and songs you play show up here."
+            : "Open a video or song, or drop one anywhere in this window. Your videos folder was not found, so pick one on the Videos page.";
+    }
 
     /// <summary>Every file on the pages with its size and date, in order, plus the Continue card's video.</summary>
-    private static string LibrarySignature(string folder, List<FileInfo> files, List<FileInfo> played, FileInfo cont)
+    private static string LibrarySignature(string folder, bool folderFound, List<FileInfo> files, List<FileInfo> played, FileInfo cont)
     {
-        var text = new System.Text.StringBuilder(folder).Append('|').Append(Directory.Exists(folder)).Append('|').Append(cont?.FullName).Append('|');
+        var text = new System.Text.StringBuilder(folder).Append('|').Append(folderFound).Append('|').Append(cont?.FullName).Append('|');
         foreach (var f in played) text.Append(f.FullName).Append(',').Append(f.Length).Append(',').Append(f.LastWriteTimeUtc.Ticks).Append(';');
         text.Append('|');
         foreach (var f in files) text.Append(f.FullName).Append(',').Append(f.Length).Append(',').Append(f.LastWriteTimeUtc.Ticks).Append(';');
         return text.ToString();
     }
 
-    private void RebuildLibrary(string folder, List<FileInfo> files, List<string> directories, List<RecentVideo> recent, Func<FileInfo, RecentVideo> Get)
+    private void RebuildLibrary(string folder, bool folderFound, List<FileInfo> files, List<string> directories, List<RecentVideo> recent, Func<FileInfo, RecentVideo> Get)
     {
         // Home: Recent (what you played here), like Screenbox's Recent: every one in a wrapping grid, no "See all"
         string folderName = Path.GetFileName(folder.TrimEnd('\\'));
-        HomeRows.Children.Clear();
-        if (recent.Count > 0) HomeRows.Children.Add(BuildRow("Recent", null, recent));
-
-        HomeWelcome.Visibility = HomeRows.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        HomeWelcomeText.Text = Directory.Exists(folder)
-            ? "Open a video or song, or drop one anywhere in this window. Videos and songs you play show up here."
-            : "Open a video or song, or drop one anywhere in this window. Your videos folder was not found, so pick one on the Videos page.";
+        ShowHomeRecent(recent, folderFound);
 
         // Videos: every video, one group per folder, the most recently active folder first
         VideoGroups.Children.Clear();
@@ -193,7 +239,9 @@ public sealed partial class MainWindow
         try
         {
             var file = await StorageFile.GetFileFromPathAsync(item.Path);
-            using (var thumb = await file.GetThumbnailAsync(ThumbnailMode.VideosView, 320, ThumbnailOptions.ResizeThumbnail))
+            // SingleItem keeps the video's own shape (VideosView crops it to about 1.46:1). The same picture covers the player
+            // while a clip opens, so a cropped one made the picture jump wider when the video started (2026-12-09).
+            using (var thumb = await file.GetThumbnailAsync(ThumbnailMode.SingleItem, 320, ThumbnailOptions.ResizeThumbnail))
             {
                 if (thumb != null && thumb.Type == ThumbnailType.Image && item.Thumbnail == null)
                 {
@@ -297,7 +345,7 @@ public sealed partial class MainWindow
         VideosCount.Text = folders ? "Videos" : _folderFilter != null
             ? Path.GetFileName(_folderFilter) : count == 1 ? "1 video" : $"{count:N0} videos";
         bool empty = folders ? _videoDirectories.Count == 0 : count == 0;
-        VideosEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        ShowEmpty(VideosEmpty, empty);
         VideosScroll.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
         if (empty && folders) VideosEmptyText.Text = "Add a folder, or choose All videos to see clips in the Videos folder itself.";
         else if (empty && _folderFilter != null) VideosEmptyText.Text = "This folder doesn't contain any videos.";
@@ -489,7 +537,7 @@ public sealed partial class MainWindow
             detail.Text = item.Size > 0 ? MediaFolder.FormatSize(item.Size) + "  ·  " + date : date;
             lengthText.Text = item.DurationSeconds > 0 ? MediaFolder.FormatTime(item.DurationSeconds) : "";
             lengthTag.Visibility = item.DurationSeconds > 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (item.DurationSeconds > 0 && _settings.Positions.TryGetValue(item.Path, out var ms) && ms > 0)
+            if (item.DurationSeconds > 0 && _settings.ResumePlayback && _settings.Positions.TryGetValue(item.Path, out var ms) && ms > 0)
             {
                 progress.Width = CardThumbWidth * Math.Clamp(ms / 1000.0 / item.DurationSeconds, 0, 1);
                 track.Visibility = Visibility.Visible;
@@ -658,7 +706,8 @@ public sealed partial class MainWindow
         reveal.Click += (_, _) => { var v = item(); if (v != null) Process.Start("explorer.exe", "/select,\"" + v.Path + "\""); };
         var delete = new MenuFlyoutItem { Text = "Move to Recycle Bin", Icon = new FontIcon { Glyph = "" } };
         delete.Click += async (_, _) => { var v = item(); if (v != null) await DeleteVideoAsync(v.Path); };
-        menu.Items.Add(play); menu.Items.Add(reveal); menu.Items.Add(new MenuFlyoutSeparator()); menu.Items.Add(delete);
+        menu.Items.Add(play); menu.Items.Add(reveal); menu.Items.Add(PropertiesItem(() => item()?.Path));
+        menu.Items.Add(new MenuFlyoutSeparator()); menu.Items.Add(delete);
         return menu;
     }
 

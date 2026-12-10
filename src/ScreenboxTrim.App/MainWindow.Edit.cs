@@ -43,6 +43,7 @@ public sealed partial class MainWindow
         SeekBar.SnapEnabled = _settings.SnapOn;
         SnapButton.Click += (_, _) => SetSnap(SnapButton.IsChecked == true);
         SplitButton.Click += (_, _) => DoSplit();
+        WireTrimTools();
         RemoveButton.Click += (_, _) => DoToggleKeep();
         JoinButton.Click += (_, _) => DoJoin();
         UndoButton.Click += (_, _) => { App.Event("edit.undo", "Toolbar"); _plan?.Undo(); };
@@ -125,6 +126,8 @@ public sealed partial class MainWindow
         bool wide = Root.ActualWidth >= 1000;
         var v = wide ? Visibility.Visible : Visibility.Collapsed;
         SplitLabel.Visibility = RemoveLabelHost.Visibility = SnapLabel.Visibility = v;
+        ZoomSlider.Visibility = Root.ActualWidth >= 900 ? Visibility.Visible : Visibility.Collapsed;
+        ZoomText.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
         RedoButton.Visibility = Root.ActualWidth >= 800 ? Visibility.Visible : Visibility.Collapsed;
         EditSummary.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
         VolumeSlider.Visibility = Root.ActualWidth >= 800 ? Visibility.Visible : Visibility.Collapsed;
@@ -162,6 +165,7 @@ public sealed partial class MainWindow
         }
         App.Event("edit.enter", $"seconds={_currentSec:0.000}; duration={_info.Duration:0.000}");
         double trackBefore = animate ? TrackLineY() : 0;
+        double overlayBefore = animate ? ControlsOverlay.ActualHeight : 0;
         _summaryKind = -1;
         var plan = new CutPlan(_info.Duration);
         _plan = plan;
@@ -174,7 +178,6 @@ public sealed partial class MainWindow
         EditBar.IsHitTestVisible = true;
         EditBar.Opacity = 1;
         EditBar.Visibility = Visibility.Visible;
-        ControlsOverlay.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0, 0, 0));
         EditToggle.IsChecked = true;
         _editing = true;
         SeekBar.SelectedIndex = plan.IndexAt(_currentSec);
@@ -183,7 +186,7 @@ public sealed partial class MainWindow
         // Cut points were found in the background when the video opened, so they are normally ready right now
         _ = LoadKeyframesAsync(_path, plan);
         UpdateEditUi();
-        if (animate) PlayEditEnter(trackBefore);
+        if (animate) PlayEditEnter(trackBefore, overlayBefore);
     }
 
     // ---------- cut points, found in the background when a video opens ----------
@@ -228,12 +231,13 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Clicking Trim: the thin play bar grows into the editing strip, which rises from where the bar was,
-    /// and the edit tools fade in. 220 ms strong ease-out, no overshoot. The tool row only fades (it never moves, so its
-    /// text stays sharp); the section times and labels wait until the strip is nearly full size. Reduced motion: a fade
-    /// only. Keyboard (E, C) opens the editor instantly.
+    /// Clicking Trim: the thin play bar grows into the editing strip, which rises from where the bar was, and the black
+    /// behind the controls rises with it (it used to jump to full height in the first frame: the flash Thomas saw,
+    /// 2026-12-09). The edit tools fade in and rise 10 px a moment later. 260 ms cubic ease-out, so the first frames
+    /// move a few pixels instead of a big leap; no overshoot. The section times and labels wait until the strip is nearly
+    /// full size. Reduced motion: a fade only. Keyboard (E, C) opens the editor instantly.
     /// </summary>
-    private void PlayEditEnter(double trackBefore)
+    private void PlayEditEnter(double trackBefore, double overlayBefore)
     {
         var seekShift = (Microsoft.UI.Xaml.Media.TranslateTransform)SeekBar.RenderTransform;
         if (!_uiSettings.AnimationsEnabled)
@@ -245,19 +249,39 @@ public sealed partial class MainWindow
         // the strip sits where the thin bar was, flat, and the tools are invisible. No frame shows the end pose early.
         ControlsOverlay.UpdateLayout();
         double delta = trackBefore > 0 ? Math.Clamp(trackBefore - TrackLineY(), 0, 200) : 0;
+        double grow = overlayBefore > 0 ? Math.Clamp(ControlsOverlay.ActualHeight - overlayBefore, 0, 300) : delta;
+        _overlayThinHeight = overlayBefore;
+        var toolShift = EditBarShift();
         var tweens = new List<Motion.Tween>
         {
-            new(seekShift, "Y", delta, 0, Motion.TrimEnterMs),
-            new(EditBar, "Opacity", 0, 1, Motion.TrimEnterMs),
+            new(seekShift, "Y", delta, 0, Motion.TrimEnterMs, Motion.Curve.CubicOut),
+            new(BackdropShift, "Y", grow, 0, Motion.TrimEnterMs, Motion.Curve.CubicOut),
+            new(EditBar, "Opacity", 0, 1, 200, Motion.Curve.CubicOut, 60),
+            new(toolShift, "Y", 10, 0, 200, Motion.Curve.CubicOut, 60),
         };
-        tweens.AddRange(SeekBar.ExpandTweens(Motion.TrimEnterMs));
-        _ = Motion.Run(null, tweens.ToArray());
+        tweens.AddRange(SeekBar.ExpandTweens(Motion.TrimEnterMs, Motion.Curve.CubicOut));
+        // The thin bar fades out over the first part while the strip fades in on the same line
+        SeekBar.HoldNormalBar(1);
+        tweens.AddRange(SeekBar.NormalBarTweens(1, 0, 150));
+        _ = Motion.Run(SeekBar.ReleaseNormalBar, tweens.ToArray());
+    }
+
+    /// <summary>The panel's height before Trim opened, so closing knows how far the black has to come down.</summary>
+    private double _overlayThinHeight;
+
+    private Microsoft.UI.Xaml.Media.TranslateTransform BackdropShift => (Microsoft.UI.Xaml.Media.TranslateTransform)ControlsBackdrop.RenderTransform;
+
+    private Microsoft.UI.Xaml.Media.TranslateTransform EditBarShift()
+    {
+        if (EditBar.RenderTransform is not Microsoft.UI.Xaml.Media.TranslateTransform t) EditBar.RenderTransform = t = new Microsoft.UI.Xaml.Media.TranslateTransform();
+        return t;
     }
 
     /// <summary>
-    /// The reverse of opening, in one 180 ms step: the tools fade while the strip flattens and moves down to where the
-    /// thin play bar will be, and the section labels are gone by the half way point. <paramref name="finish"/> closes the
-    /// editor in the same frame the animation ends, so nothing jumps. Reduced motion: the tools fade only.
+    /// The reverse of opening, in 220 ms: the tools fade and sink first while the strip flattens and moves down to where
+    /// the thin play bar will be, and the black comes down with it to the closed panel's height, so the last frame of the
+    /// motion is exactly the closed layout. <paramref name="finish"/> closes the editor in that same frame. Reduced
+    /// motion: the tools fade only.
     /// </summary>
     private Task PlayEditExitAsync(Action finish)
     {
@@ -267,13 +291,21 @@ public sealed partial class MainWindow
         var seekShift = (Microsoft.UI.Xaml.Media.TranslateTransform)SeekBar.RenderTransform;
         // Closed, the bar sits lower by the tool row plus the editing strip's extra height (see Timeline: 22 vs 10)
         double drop = EditBar.ActualHeight + 12;
+        // Closed, the panel loses the tool row and the strip's extra height
+        double shrink = _overlayThinHeight > 0 ? ControlsOverlay.ActualHeight - _overlayThinHeight : drop + 12;
+        shrink = Math.Clamp(shrink, 0, 300);
         var anims = new List<Microsoft.UI.Xaml.Media.Animation.Timeline>
         {
-            Motion.Anim(EditBar, "Opacity", 1, 0, Motion.TrimExitMs),
-            Motion.Anim(seekShift, "Y", 0, drop, Motion.TrimExitMs),
+            Motion.CubicOut(EditBar, "Opacity", 1, 0, 120),
+            Motion.CubicOut(EditBarShift(), "Y", 0, 8, 120),
+            Motion.CubicOut(seekShift, "Y", 0, drop, Motion.TrimExitMs),
+            Motion.CubicOut(BackdropShift, "Y", 0, shrink, Motion.TrimExitMs),
         };
         anims.AddRange(SeekBar.CollapseAnimations(Motion.TrimExitMs));
-        return Motion.PlayThen(finish, anims.ToArray());
+        // The thin bar fades back in on the strip's line over the second half, so closing ends on the play bar itself
+        SeekBar.HoldNormalBar(0);
+        anims.AddRange(SeekBar.NormalBarAnimations(0, 1, Motion.TrimExitMs / 2, Motion.TrimExitMs / 2));
+        return Motion.PlayThen(() => { finish(); SeekBar.ReleaseNormalBar(); }, anims.ToArray());
     }
 
     private async Task LoadKeyframesAsync(string path, CutPlan plan)
@@ -290,6 +322,7 @@ public sealed partial class MainWindow
             _keysReady = true;
             plan.SetKeyframes(keys);
             if (_splitWhenReady >= 0) { double at = _splitWhenReady; _splitWhenReady = -1; UpdateEditUi(); DoSplitAt(at); }
+            RunWaitingMark();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -330,6 +363,7 @@ public sealed partial class MainWindow
     {
         App.Event("edit.close", "Discard editor state");
         _splitWhenReady = -1;
+        _markWhenReady = -1;
         _editing = false;
         if (_plan != null) _plan.Changed -= OnPlanChanged;
         _plan = null;
@@ -339,7 +373,6 @@ public sealed partial class MainWindow
         SeekBar.IsEditing = false;
         EditBar.Visibility = Visibility.Collapsed;
         EditBar.Opacity = 1;
-        ControlsOverlay.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0, 0, 0));
         EditToggle.IsChecked = false;
         RefreshNeighbourButtons();
         RestartIdle();
@@ -374,7 +407,7 @@ public sealed partial class MainWindow
         if (!_keysReady)
             SetSummary(0, "");
         else if (plan.PieceCount == 1)
-            SetSummary(1, "Select a section or cut at the playhead");
+            SetSummary(0, "");
         else
             SetSummary(2, $"Section {idx + 1} of {plan.PieceCount}   ·   Keeping {MediaFolder.FormatTime(plan.KeptDuration)} of {MediaFolder.FormatTime(plan.Duration)}");
         ToolTipService.SetToolTip(SeekBar, _keysReady
@@ -910,6 +943,49 @@ public sealed partial class MainWindow
         _saveCts?.Dispose();
         _saveCts = null;
         RestartIdle();
+        // The window was closed during the save and the person chose to stop it: close now that its files are cleaned up
+        if (_closeAfterSave) { _closeAfterSave = false; DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Close); }
+    }
+
+    private bool _closeAfterSave, _askingToClose;
+
+    /// <summary>
+    /// Closing in the middle of a save used to quit at once, which could leave the hidden unfinished file
+    /// (".name.screenbox-trim.mp4") in the video's folder, or stop a replace half way (2026-12-09). Now it asks;
+    /// "Keep saving" is the default. Stopping cancels the save, lets it clean up, then closes.
+    /// </summary>
+    private async void OnWindowClosing(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowClosingEventArgs args)
+    {
+        if (!_saving) return;
+        args.Cancel = true;
+        if (_askingToClose || _closeAfterSave) return;
+        _askingToClose = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = Root.XamlRoot,
+                Title = "A save is still running",
+                Content = "Stop it and close Trimbox? Your original stays as it is.",
+                PrimaryButtonText = "Keep saving",
+                SecondaryButtonText = "Stop and close",
+                DefaultButton = ContentDialogButton.Primary,
+                RequestedTheme = ElementTheme.Dark,
+            };
+            App.Event("save.close_asked", "window closed during a save");
+            // Test only (SCREENBOXTRIM_TEST_CLOSESAVE=1): answers "Stop and close" without showing the question
+            var result = Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_CLOSESAVE") == "1" && Environment.GetEnvironmentVariable("SCREENBOXTRIM_HOME") != null
+                ? ContentDialogResult.Secondary
+                : await ShowLitDialogAsync(dialog);
+            if (result != ContentDialogResult.Secondary) return;
+            if (!_saving) { Close(); return; }
+            _closeAfterSave = true;
+            App.Event("save.close_requested", "stopping the save to close");
+            // While the original is being replaced the save cannot stop; it finishes and then the window closes
+            if (SaveCancel.IsEnabled) { SaveDetail.Text = "Stopping..."; _saveCts?.Cancel(); }
+        }
+        catch (Exception ex) { App.Log("close during save", ex); }
+        finally { _askingToClose = false; }
     }
 
     private async Task UndoSaveAsync()

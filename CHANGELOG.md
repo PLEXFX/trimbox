@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0-beta1 (2026-12-09)
+
+- Videos open with a smoother transition, and Home shows recent videos sooner.
+- Trim adds timeline zoom, an overview, a frame strip, and I/O shortcuts for setting cut points.
+- Added a file Properties dialog and clearer release notes in the app.
+- New files open in the existing Trimbox window. Closing during a save asks first.
+- MP4 exports handle more audio and subtitle formats, and compression falls back to CPU encoding if NVIDIA encoding fails.
+
 ## 0.3.9-beta1 (2026-12-06)
 
 - Trimbox briefly shows “New update available” the first time it finds that version in a session.

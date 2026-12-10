@@ -17,10 +17,23 @@ public sealed class Settings
 
     public void RememberCopy(string copy, string original)
     {
-        Copies ??= new(StringComparer.OrdinalIgnoreCase);
-        Copies.Remove(copy);
-        Copies[copy] = original;
-        while (Copies.Count > 100) Copies.Remove(Copies.Keys.First());
+        Copies = PutNewest(Copies, copy, original, 100);
+    }
+
+    /// <summary>
+    /// Puts <paramref name="key"/> last (newest) and keeps only the newest <paramref name="max"/>. A Dictionary only keeps
+    /// the order things were added until something is removed (a removed slot is reused by the next add), so removing
+    /// and re-adding could leave a just-used entry first and drop it as "oldest" (2026-12-09). A fresh dictionary built
+    /// in order has no gaps, so its order is the real age order, here and in settings.json.
+    /// </summary>
+    internal static Dictionary<string, T> PutNewest<T>(Dictionary<string, T> items, string key, T value, int max, bool keep = true)
+    {
+        var rest = (items ?? new()).Where(kv => !string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase)).ToList();
+        int extra = keep ? 1 : 0;
+        var fresh = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in rest.Skip(Math.Max(0, rest.Count + extra - max))) fresh[kv.Key] = kv.Value;
+        if (keep) fresh[key] = value;
+        return fresh;
     }
     /// <summary>Trim: the Snap button. On, dragged handles hold on their starting spot, the playhead and the ends of the video.</summary>
     public bool SnapOn { get; set; } = true;
@@ -85,6 +98,8 @@ public sealed class Settings
         Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_UPDATE_FEED") is { Length: > 0 } feed &&
         Path.IsPathFullyQualified(feed) && Directory.Exists(feed) ? feed : null;
 
+    /// <summary>Checks the disk, so it can be slow on an offline network drive: not saved to settings.json, best read off the window's thread.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
     public string RecommendedFolderOrDefault =>
         !string.IsNullOrEmpty(RecommendedFolder) && Directory.Exists(RecommendedFolder)
             ? RecommendedFolder
@@ -93,6 +108,7 @@ public sealed class Settings
     // Music page; null means the Windows Music folder
     public string MusicFolder { get; set; }
 
+    [System.Text.Json.Serialization.JsonIgnore]
     public string MusicFolderOrDefault =>
         !string.IsNullOrEmpty(MusicFolder) && Directory.Exists(MusicFolder)
             ? MusicFolder
@@ -120,10 +136,8 @@ public sealed class Settings
     public void RememberPosition(string path, long ms)
     {
         if (string.IsNullOrEmpty(path)) return;
-        Positions.Remove(path);
-        if (ms > 0) Positions[path] = ms;
-        // Keep the most recent 200
-        while (Positions.Count > 200) Positions.Remove(Positions.Keys.First());
+        // Keep the most recent 200, newest last
+        Positions = PutNewest(Positions, path, ms, 200, keep: ms > 0);
     }
 
     public void Save()

@@ -16,6 +16,10 @@ public sealed record MediaInfo(double Duration, int Width, int Height, string Vi
     double VideoBitrate = 0, double AudioBitrate = 0, bool HasAudio = false, double FrameRate = 0)
 {
     public IReadOnlyList<MediaChapter> Chapters { get; init; } = Array.Empty<MediaChapter>();
+    /// <summary>ffprobe codec names of every audio stream ("aac", "wmav2", "pcm_s16le" ...).</summary>
+    public IReadOnlyList<string> AudioCodecs { get; init; } = Array.Empty<string>();
+    /// <summary>ffprobe codec names of every subtitle stream ("subrip", "hdmv_pgs_subtitle" ...).</summary>
+    public IReadOnlyList<string> SubtitleCodecs { get; init; } = Array.Empty<string>();
 }
 
 /// <summary>Runs ffmpeg and ffprobe: lossless multi-cut, HEVC compression, probing and checking.</summary>
@@ -77,10 +81,15 @@ public sealed class MediaTools
             return 0;
         }
         string vcodec = ""; int w = 0, h = 0; double vbr = 0, abr = 0, fps = 0; bool hasAudio = false, haveVideo = false;
+        var audioCodecs = new List<string>();
+        var subtitleCodecs = new List<string>();
         if (root.TryGetProperty("streams", out var streams))
             foreach (var s in streams.EnumerateArray())
             {
                 string type = s.TryGetProperty("codec_type", out var t) ? t.GetString() ?? "" : "";
+                string codec = s.TryGetProperty("codec_name", out var cn) ? cn.GetString() ?? "" : "";
+                if (type == "audio") audioCodecs.Add(codec);
+                else if (type == "subtitle") subtitleCodecs.Add(codec);
                 if (type == "video" && !haveVideo)
                 {
                     haveVideo = true;
@@ -117,6 +126,8 @@ public sealed class MediaTools
         }
         return new MediaInfo(dur, w, h, vcodec, (long)size, vbr, abr, hasAudio, fps)
         {
+            AudioCodecs = audioCodecs,
+            SubtitleCodecs = subtitleCodecs,
             Chapters = chapters.OrderBy(c => c.Start).DistinctBy(c => c.Start)
                 .Select((c, i) => string.IsNullOrWhiteSpace(c.Title) ? c with { Title = $"Chapter {i + 1}" } : c)
                 .ToArray()
@@ -205,19 +216,54 @@ public sealed class MediaTools
         bool hardware, IProgress<double>? progress = null, CancellationToken ct = default)
     {
         var cq = QualityToCq(quality);
-        var args = new List<string> { "-y", "-i", source, "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?", "-dn" };
-        if (hardware)
-            args.AddRange(new[] { "-c:v", "hevc_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr",
-                                  "-cq", cq.ToString(), "-b:v", "0" });
-        else
-            args.AddRange(new[] { "-c:v", "libx265", "-preset", "medium", "-crf", (cq + 2).ToString() });
-        args.AddRange(new[] { "-tag:v", "hvc1", "-c:a", "copy", "-c:s", Path.GetExtension(output) == ".mkv" ? "copy" : "mov_text" });
-        if (Path.GetExtension(output).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
-            Path.GetExtension(output).Equals(".mov", StringComparison.OrdinalIgnoreCase) ||
-            Path.GetExtension(output).Equals(".m4v", StringComparison.OrdinalIgnoreCase))
-            args.AddRange(new[] { "-movflags", "+faststart" });
-        args.Add(output);
-        await RunFfmpegAsync(args, duration, progress, ct);
+        // What the source holds decides what can be copied as it is into the new file (2026-12-09)
+        var info = await ProbeAsync(source, ct);
+        var (audio, subtitles) = CompressStreams(info, Path.GetExtension(output));
+        List<string> Args(bool gpu)
+        {
+            var args = new List<string> { "-y", "-i", source, "-map", "0:v:0", "-map", "0:a?" };
+            if (subtitles != null) args.AddRange(new[] { "-map", "0:s?" });
+            args.Add("-dn");
+            if (gpu)
+                args.AddRange(new[] { "-c:v", "hevc_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr",
+                                      "-cq", cq.ToString(), "-b:v", "0" });
+            else
+                args.AddRange(new[] { "-c:v", "libx265", "-preset", "medium", "-crf", (cq + 2).ToString() });
+            args.AddRange(new[] { "-tag:v", "hvc1" });
+            args.AddRange(audio);
+            if (subtitles != null) args.AddRange(new[] { "-c:s", subtitles });
+            if (Path.GetExtension(output).ToLowerInvariant() is ".mp4" or ".mov" or ".m4v")
+                args.AddRange(new[] { "-movflags", "+faststart" });
+            args.Add(output);
+            return args;
+        }
+        try { await RunFfmpegAsync(Args(hardware), duration, progress, ct); }
+        // The graphics card's encoder can refuse a file the quick test passed (10-bit 4:2:2, very large pictures, no
+        // free encoder session): do it on the processor instead of failing the save, as social copies already did
+        catch (InvalidOperationException) when (hardware && !ct.IsCancellationRequested)
+        {
+            TryDelete(output);
+            await RunFfmpegAsync(Args(false), duration, progress, ct);
+        }
+    }
+
+    /// <summary>
+    /// The audio and subtitle settings for a compress into <paramref name="extension"/>. Sound is copied when that file
+    /// type can hold it and turned into AAC when it cannot: before, a WMV (wmav2), an AVI with PCM sound or a WebM with
+    /// Vorbis failed the whole save. Subtitles: copied into MKV; text ones become MP4 text; picture subtitles (Blu-ray,
+    /// DVD) cannot go into MP4, so they are left out instead of failing. Null subtitles means none are kept.
+    /// </summary>
+    public static (string[] Audio, string? Subtitles) CompressStreams(MediaInfo info, string extension)
+    {
+        string ext = extension.ToLowerInvariant();
+        if (ext == ".mkv") return (new[] { "-c:a", "copy" }, info.SubtitleCodecs.Count > 0 ? "copy" : null);
+        var mp4Audio = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "aac", "mp3", "ac3", "eac3", "alac", "opus", "flac" };
+        bool movPcm(string codec) => ext == ".mov" && codec.StartsWith("pcm_", StringComparison.OrdinalIgnoreCase);
+        bool copyAudio = info.AudioCodecs.All(codec => mp4Audio.Contains(codec) || movPcm(codec));
+        var audio = copyAudio ? new[] { "-c:a", "copy" } : new[] { "-c:a", "aac", "-b:a", "192k" };
+        var text = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text" };
+        string? subtitles = info.SubtitleCodecs.Count > 0 && info.SubtitleCodecs.All(text.Contains) ? "mov_text" : null;
+        return (audio, subtitles);
     }
 
     public const long SocialMaxBytes = 20_000_000;

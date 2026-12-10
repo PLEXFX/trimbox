@@ -119,12 +119,106 @@ public sealed partial class MainWindow
     private Windows.Foundation.Rect GetVideoBounds() => VideoHost.TransformToVisual(Root).TransformBounds(
         new Windows.Foundation.Rect(0, 0, VideoHost.ActualWidth, VideoHost.ActualHeight));
 
-    private void GrowVideoFrom(Windows.Foundation.Rect from)
+    /// <summary>
+    /// The video grows out of a card. It keeps its shape the whole way (it used to be stretched to the card's box, then
+    /// snap back): the picture is scaled evenly, and a rounded clip starts as the card's box and opens out to the whole
+    /// player. <paramref name="cover"/>: the card's thumbnail fills its box (page cards); otherwise the whole picture sits
+    /// inside the box (the bottom card). 300 ms, ease out.
+    /// </summary>
+    private void GrowVideoFrom(Windows.Foundation.Rect from, bool cover)
     {
         Root.UpdateLayout();
         var target = GetVideoBounds();
-        if (TryAnimateVideoBounds(target, from, target, 250))
-            App.Event("motion.grow", $"from={from.X:0},{from.Y:0} {from.Width:0}x{from.Height:0}; to={target.X:0},{target.Y:0} {target.Width:0}x{target.Height:0}");
+        double aspect = PictureAspect(target);
+        if (TryGrowVideo(target, from, aspect, cover, 8, 300))
+            App.Event("motion.grow", $"from={from.X:0},{from.Y:0} {from.Width:0}x{from.Height:0}; to={target.X:0},{target.Y:0} {target.Width:0}x{target.Height:0}; aspect={aspect:0.000}; cover={cover}");
+        else if (TryAnimateVideoBounds(target, from, target, 250))
+            App.Event("motion.grow", "fallback stretch");
+    }
+
+    /// <summary>The shape of the picture: from the clip's details, else from the thumbnail, else the player's own shape.</summary>
+    private double PictureAspect(Windows.Foundation.Rect host)
+    {
+        if (_info is { Width: > 0, Height: > 0 } info) return info.Width / (double)info.Height;
+        if (Poster.Visibility == Visibility.Visible && Poster.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapSource b && b.PixelWidth > 0 && b.PixelHeight > 0)
+            return b.PixelWidth / (double)b.PixelHeight;
+        return host.Height > 0 ? host.Width / host.Height : 16.0 / 9;
+    }
+
+    private int _growToken;
+
+    private bool TryGrowVideo(Windows.Foundation.Rect layout, Windows.Foundation.Rect from, double aspect, bool cover, double radius, int milliseconds)
+    {
+        double w = layout.Width, h = layout.Height;
+        if (w < 1 || h < 1 || from.Width < 1 || from.Height < 1 || aspect <= 0) return false;
+        try
+        {
+            _videoVisual ??= Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(VideoHost);
+            Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(VideoHost, true);
+            var compositor = _videoVisual.Compositor;
+            var ease = compositor.CreateCubicBezierEasingFunction(new Vector2(0.33f, 1f), new Vector2(0.68f, 1f));
+            // Where the picture sits inside the full player (letterboxed to its shape)
+            double pw = Math.Min(w, h * aspect), ph = pw / aspect;
+            double s = cover ? Math.Max(from.Width / pw, from.Height / ph) : Math.Min(from.Width / pw, from.Height / ph);
+            if (s <= 0 || double.IsNaN(s)) return false;
+            // The card's box, in the player's own (unscaled) coordinates, centred on the picture
+            double cw = from.Width / s, ch = from.Height / s, cx = (w - cw) / 2, cy = (h - ch) / 2;
+            // Clip corners cannot be animated, so the radius is fixed in the player's own size: it reads as a small
+            // round corner on the card and ends at the window's own corner size, so nothing pops when the clip goes
+            float r = (float)radius;
+            // The player's centre lands on the card's centre
+            var shift = new Vector3((float)(from.X + from.Width / 2 - layout.X - s * w / 2), (float)(from.Y + from.Height / 2 - layout.Y - s * h / 2), 0);
+
+            var clip = compositor.CreateRectangleClip((float)cx, (float)cy, (float)(cx + cw), (float)(cy + ch),
+                new Vector2(r), new Vector2(r), new Vector2(r), new Vector2(r));
+            _videoVisual.CenterPoint = Vector3.Zero;
+            _videoVisual.Scale = new Vector3((float)s, (float)s, 1);
+            _videoVisual.Properties.InsertVector3("Translation", shift);
+            _videoVisual.Clip = clip;
+
+            var batch = compositor.CreateScopedBatch(Microsoft.UI.Composition.CompositionBatchTypes.Animation);
+            void Vec3(string property, Vector3 a, Vector3 b)
+            {
+                var anim = compositor.CreateVector3KeyFrameAnimation();
+                anim.InsertKeyFrame(0f, a); anim.InsertKeyFrame(1f, b, ease);
+                anim.Duration = TimeSpan.FromMilliseconds(milliseconds);
+                _videoVisual.StartAnimation(property, anim);
+            }
+            void Scalar(Microsoft.UI.Composition.CompositionObject target, string property, float a, float b)
+            {
+                var anim = compositor.CreateScalarKeyFrameAnimation();
+                anim.InsertKeyFrame(0f, a); anim.InsertKeyFrame(1f, b, ease);
+                anim.Duration = TimeSpan.FromMilliseconds(milliseconds);
+                target.StartAnimation(property, anim);
+            }
+            Vec3("Scale", new Vector3((float)s, (float)s, 1), Vector3.One);
+            Vec3("Translation", shift, Vector3.Zero);
+            Scalar(clip, "Left", (float)cx, 0);
+            Scalar(clip, "Top", (float)cy, 0);
+            Scalar(clip, "Right", (float)(cx + cw), (float)w);
+            Scalar(clip, "Bottom", (float)(cy + ch), (float)h);
+            batch.End();
+            int token = ++_growToken;
+            // The clip goes once the motion is over, so a later window resize can never cut the video
+            batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() => { if (token == _growToken && _videoVisual != null) _videoVisual.Clip = null; });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            App.Log("video grow animation", ex);
+            StopVideoBoundsAnimation();
+            return false;
+        }
+    }
+
+    /// <summary>No card to grow out of: the player zooms up from 94% around its middle while it fades in (280 ms).</summary>
+    private void ZoomVideoIn()
+    {
+        Root.UpdateLayout();
+        var target = GetVideoBounds();
+        if (target.Width < 1) return;
+        var from = new Windows.Foundation.Rect(target.X + target.Width * 0.03, target.Y + target.Height * 0.03, target.Width * 0.94, target.Height * 0.94);
+        if (TryAnimateVideoBounds(target, from, target, 280)) App.Event("motion.zoom_in", $"to={target.Width:0}x{target.Height:0}");
     }
 
     /// <summary>Animate the live surface without resizing its layout while a frame is being presented.</summary>
@@ -172,10 +266,12 @@ public sealed partial class MainWindow
     private void StopVideoBoundsAnimation()
     {
         if (_videoVisual == null) return;
+        ++_growToken;
         _videoVisual.StopAnimation("Scale");
         _videoVisual.StopAnimation("Translation");
         _videoVisual.Scale = Vector3.One;
         _videoVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+        _videoVisual.Clip = null;
     }
 
     /// <summary>Gives pointer presses a short dip when Windows animations are enabled.</summary>
@@ -272,16 +368,17 @@ public sealed partial class MainWindow
             return;
         }
         Poster.Opacity = 0;
-        var timer = DispatcherQueue.CreateTimer();
-        timer.Interval = TimeSpan.FromMilliseconds(170);
-        timer.IsRepeating = false;
-        timer.Tick += (t, _) =>
+        _posterHideTimer?.Stop();
+        _posterHideTimer = DispatcherQueue.CreateTimer();
+        _posterHideTimer.Interval = TimeSpan.FromMilliseconds(170);
+        _posterHideTimer.IsRepeating = false;
+        _posterHideTimer.Tick += (t, _) =>
         {
             t.Stop();
             if (token != _posterToken) return;
             Poster.Visibility = Visibility.Collapsed;
             Poster.Source = null;
         };
-        timer.Start();
+        _posterHideTimer.Start();
     }
 }

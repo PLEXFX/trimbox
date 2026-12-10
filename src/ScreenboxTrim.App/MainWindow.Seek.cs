@@ -357,6 +357,7 @@ public sealed partial class MainWindow
     /// <summary>VLC thread: the first picture after a jump was decoded and handed to the screen.</summary>
     private void OnFirstPicture()
     {
+        NoteFirstPictureForCover();
         if (Volatile.Read(ref _clipReady)?.Task.IsCompleted == false)
             DispatchPlayback(() =>
             {

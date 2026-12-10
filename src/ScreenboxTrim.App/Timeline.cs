@@ -18,7 +18,7 @@ using Windows.UI;
 namespace ScreenboxTrim;
 
 /// <summary>A seek bar that becomes the section editor. Playback never changes the selection.</summary>
-public sealed class Timeline : UserControl
+public sealed partial class Timeline : UserControl
 {
     private const double LabelLane = 24, NormalBar = 20, EditBar = 44, HandleWidth = 20, StripTop = 8, StripHeight = 28, PieceGap = 2;
     private const double SettleMs = 120, FrameMs = 167, StripeStep = 8, GlideMs = 120, LabelFadeMs = 100;
@@ -61,6 +61,13 @@ public sealed class Timeline : UserControl
     private readonly SolidColorBrush _track = new(Color.FromArgb(255, 62, 62, 62));
     private readonly SolidColorBrush _muted = new(Color.FromArgb(255, 180, 180, 180));
     private readonly SolidColorBrush _removedText = new(Color.FromArgb(255, 140, 140, 140));
+    // Over the picture strip: kept sections are a light veil (the selected one lighter still), removed ones nearly solid
+    private readonly SolidColorBrush _keptOver = new(Color.FromArgb(0x70, 0, 0, 0));
+    private readonly SolidColorBrush _selectedOver = new(Color.FromArgb(0x14, 0, 0, 0));
+    private readonly SolidColorBrush _removedOver = new(Color.FromArgb(0xE6, 12, 12, 12));
+    private readonly SolidColorBrush _pillOver = new(Color.FromArgb(0xB0, 0, 0, 0));
+    private readonly SolidColorBrush _clear = new(Colors.Transparent);
+    private readonly SolidColorBrush _gapBrush = new(Colors.Black);
 
     private readonly Button _startHandle = EdgeHandle("Adjust section start"), _endHandle = EdgeHandle("Adjust section end");
     private readonly ScaleTransform _startBarScale = new() { CenterX = 5, CenterY = 18 }, _endBarScale = new() { CenterX = 5, CenterY = 18 };
@@ -110,6 +117,39 @@ public sealed class Timeline : UserControl
     private double _frameX, _frameW, _frameFromX, _frameFromW;
     private long _frameStart;
     private bool _rendering;
+    // The handles glide with the selection outline when an edit moves them (I, O, undo, a split), not only on a drag
+    private double _frameTargetX = double.NaN, _frameTargetW = double.NaN, _frameLayoutWidth, _hsShown = double.NaN, _heShown = double.NaN, _hsFrom, _heFrom;
+    private bool _suppressGlide;
+
+    // ---------- zoom (Thomas, 2026-12-09): the editing strip shows _viewStart.._viewStart+_viewSpan of the video ----------
+    // The shown view eases toward the asked-for one every frame, so zooming and panning glide instead of jumping.
+    private double _viewStart, _viewSpan = 1, _viewStartTo, _viewSpanTo = 1;
+    private bool _viewAnimating, _autoPan, _overviewDragging, _overviewHover;
+    private long _viewLast, _viewTouched, _autoPanLast;
+    private double _pointerX, _overviewGrab, _overviewShown, _overviewFrom, _overviewTo;
+    private long _overviewStart;
+    private bool _overviewFading;
+    private const double ViewEaseMs = 55, OverviewFadeMs = 160;
+    /// <summary>The zoom Thomas asked for changed (1 = the whole video).</summary>
+    public event Action<double> ZoomChanged;
+    // The overview under the strip: the whole video, with the part on screen as a thumb that can be dragged
+    private readonly Canvas _overview = new() { IsHitTestVisible = false, Opacity = 0 };
+    private readonly Rectangle _overviewTrack = new() { Height = 4, RadiusX = 2, RadiusY = 2, IsHitTestVisible = false };
+    private readonly Rectangle _overviewThumb = new() { Height = 4, RadiusX = 2, RadiusY = 2, IsHitTestVisible = false };
+    private readonly Rectangle _overviewHead = new() { Width = 2, Height = 8, RadiusX = 1, RadiusY = 1, IsHitTestVisible = false };
+    private readonly ScaleTransform _overviewThumbScale = new() { CenterY = 2 };
+    private const double OverviewTop = LabelLane + StripTop + StripHeight + 3;
+
+    // ---------- the picture strip: small frames along the editing strip, under the sections ----------
+    private readonly Canvas _film = new() { IsHitTestVisible = false };
+    private readonly Canvas _gapLayer = new() { IsHitTestVisible = false };
+    private readonly List<Image> _tiles = new();
+    private readonly List<Rectangle> _gaps = new();
+    private readonly List<Border> _pills = new();
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer _filmTimer;
+    private bool _filmHasFrames;
+    private double _filmClipWidth = -1;
+    private bool _hoverShown, _previewShown;
 
     // Snapping: while a handle is dragged, a ghost of where it started and ticks for the other places it can snap to.
     private readonly Canvas _snapLayer = new() { IsHitTestVisible = false };
@@ -134,11 +174,15 @@ public sealed class Timeline : UserControl
             _notchTick.OpacityTransition = Fade();
             _ghost.OpacityTransition = Fade();
             foreach (var mark in _markPool) mark.OpacityTransition = Fade();
+            foreach (var tile in _tiles) tile.OpacityTransition = TileFade();
+            foreach (var box in _boxes) box.BackgroundTransition = BoxFade();
         }
     }
     private bool _animations = true;
 
     private ScalarTransition Fade() => _animations ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(100) } : null;
+    private ScalarTransition TileFade() => _animations ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(220) } : null;
+    private BrushTransition BoxFade() => _animations ? new BrushTransition { Duration = TimeSpan.FromMilliseconds(167) } : null;
 
     /// <summary>Snapping on: the handle holds on its starting spot, the playhead, the video's ends and keyframes. Off: it follows the pointer freely.</summary>
     public bool SnapEnabled { get; set; } = true;
@@ -147,7 +191,16 @@ public sealed class Timeline : UserControl
     public double TrackCenter => LabelLane + (_editing ? StripTop + StripHeight / 2 : 10);
 
     /// <summary>Still frames shown above the bar while hovering or dragging.</summary>
-    public PreviewFrames Previews { get => _previews; set { _previews = value; if (value == null) _preview.Visibility = Visibility.Collapsed; } }
+    public PreviewFrames Previews
+    {
+        get => _previews;
+        set
+        {
+            _previews = value;
+            if (value == null) { _preview.Visibility = Visibility.Collapsed; _previewShown = false; }
+            QueueRefresh();
+        }
+    }
 
     /// <summary>A drag began: the playhead or a section edge. The window pauses the video until it ends.</summary>
     public event Action DragStarted;
@@ -183,6 +236,14 @@ public sealed class Timeline : UserControl
             _snapLayer.Children.Add(mark);
         }
         Canvas.SetTop(_ghost, LabelLane + 4);
+        _overviewTrack.Fill = _track;
+        _overviewThumb.Fill = new SolidColorBrush(Color.FromArgb(0xC8, 245, 245, 245));
+        _overviewThumb.RenderTransform = _overviewThumbScale;
+        _overviewHead.Fill = _accent;
+        _overview.Children.Add(_overviewTrack); _overview.Children.Add(_overviewThumb); _overview.Children.Add(_overviewHead);
+        Canvas.SetTop(_overviewTrack, OverviewTop); Canvas.SetTop(_overviewThumb, OverviewTop); Canvas.SetTop(_overviewHead, OverviewTop - 2);
+        _hoverBox.RenderTransform = new TranslateTransform();
+        _preview.RenderTransform = new TranslateTransform();
         AnimationsEnabled = true;
         Typography.SetNumeralAlignment(_hoverText, FontNumeralAlignment.Tabular);
         _startTime.Foreground = _endTime.Foreground = _muted;
@@ -202,7 +263,7 @@ public sealed class Timeline : UserControl
         Canvas.SetLeft(_playLine, -1); Canvas.SetTop(_playLine, LabelLane);
         Canvas.SetLeft(_playGrip, -GripWidth / 2); Canvas.SetTop(_playGrip, LabelLane + StripTop - GripHeight - 1);
         _playhead.Children.Add(_playLine); _playhead.Children.Add(_playGrip);
-        foreach (var element in new UIElement[] { _normalTrack, _played, _chapterTicks, _thumb, _pieceLayer, _labelLayer, _snapLayer, _notchTick, _startHandle, _endHandle, _playhead, _startTime, _endTime, _hoverBox, _preview }) _canvas.Children.Add(element);
+        foreach (var element in new UIElement[] { _normalTrack, _played, _chapterTicks, _thumb, _pieceLayer, _labelLayer, _snapLayer, _notchTick, _startHandle, _endHandle, _playhead, _overview, _startTime, _endTime, _hoverBox, _preview }) _canvas.Children.Add(element);
         Content = _canvas;
         IsTabStop = true;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
@@ -213,6 +274,7 @@ public sealed class Timeline : UserControl
         _canvas.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnMoved), true);
         _canvas.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnReleased), true);
         _canvas.PointerCanceled += (_, _) => EndDrag(false);
+        _canvas.PointerWheelChanged += OnWheel;
         _canvas.PointerCaptureLost += (_, e) =>
         {
             if (!ReferenceEquals(e.OriginalSource, _canvas)) return;
@@ -228,8 +290,8 @@ public sealed class Timeline : UserControl
             _hoverEdge = -1;
             SetPlayheadState();
             SetHandleStates();
-            _hoverBox.Visibility = Visibility.Collapsed;
-            _preview.Visibility = Visibility.Collapsed;
+            HideHover();
+            SetOverviewHover(false);
             ProtectedCursor = null;
             UpdateCursorShapes();
         };
@@ -264,12 +326,12 @@ public sealed class Timeline : UserControl
     }
 
     public bool IsDragging => _scrubbing || _dragPiece >= 0;
-    public double Length { get => _length; set { double length = Math.Max(0, value); if (_length == length) return; _length = length; Refresh(); DrawChapterTicks(); } }
-    public double Time { get => _time; set { if (_scrubbing) return; _time = Math.Clamp(value, 0, _length); UpdateCursorShapes(); } }
+    public double Length { get => _length; set { double length = Math.Max(0, value); if (_length == length) return; _length = length; ResetView(); Refresh(); DrawChapterTicks(); } }
+    public double Time { get => _time; set { if (_scrubbing) return; _time = Math.Clamp(value, 0, _length); KeepPlayheadInView(); UpdateCursorShapes(); } }
     public bool IsEditing
     {
         get => _editing;
-        set { if (_editing == value) return; EndDrag(false); StopMotion(); _editing = value; Height = LabelLane + (value ? EditBar : NormalBar); Refresh(); DrawChapterTicks(); }
+        set { if (_editing == value) return; EndDrag(false); StopMotion(); _editing = value; ResetView(); Height = LabelLane + (value ? EditBar : NormalBar); Refresh(); DrawChapterTicks(); }
     }
     public CutPlan Plan
     {
@@ -311,8 +373,23 @@ public sealed class Timeline : UserControl
     // Leave room for both outer handles inside the window.
     private double Inset => _editing ? HandleWidth / 2 : 7;
     private double TrackWidth => Math.Max(1, Width_ - Inset * 2);
-    private double XOf(double seconds) => Inset + (_length <= 0 ? 0 : Math.Clamp(seconds / _length, 0, 1)) * TrackWidth;
-    private double TimeAt(double x) => _length <= 0 ? 0 : Math.Clamp((x - Inset) / TrackWidth, 0, 1) * _length;
+    /// <summary>Where a time is drawn. Zoomed, a time outside the view lands outside the track (callers clamp what they draw).</summary>
+    private double XOf(double seconds)
+    {
+        if (_length <= 0) return Inset;
+        if (!Zoomed) return Inset + Math.Clamp(seconds / _length, 0, 1) * TrackWidth;
+        return Inset + (seconds - _viewStart) / Math.Max(1e-9, _viewSpan) * TrackWidth;
+    }
+    private double TimeAt(double x)
+    {
+        if (_length <= 0) return 0;
+        if (!Zoomed) return Math.Clamp((x - Inset) / TrackWidth, 0, 1) * _length;
+        return Math.Clamp(_viewStart + Math.Clamp((x - Inset) / TrackWidth, 0, 1) * _viewSpan, 0, _length);
+    }
+    private double ClampX(double x) => Math.Clamp(x, Inset, Inset + TrackWidth);
+    private bool InTrack(double x) => x >= Inset - 0.5 && x <= Inset + TrackWidth + 0.5;
+    /// <summary>Zoomed in, or still gliding back out: the strip shows only part of the video.</summary>
+    private bool Zoomed => _editing && _length > 0 && (_viewSpan < _length - 1e-6 || _viewSpanTo < _length - 1e-6 || _viewStart > 1e-6);
     /// <summary>Where an edge is drawn: the dragged (or settling) edge follows the notch, every other edge its time.</summary>
     private double XDraw(double seconds) => !double.IsNaN(_dragSnap) && Math.Abs(seconds - _dragSnap) < 1e-6 ? _dragVisX : XOf(seconds);
 
@@ -322,15 +399,25 @@ public sealed class Timeline : UserControl
         set
         {
             _chapters = value;
-            _hoverBox.Visibility = Visibility.Collapsed;
+            _hoverBox.Visibility = Visibility.Collapsed; _hoverShown = false;
             DrawChapterTicks();
         }
     }
 
+    private int _tickFade;
+
     private void DrawChapterTicks()
     {
+        bool hadTicks = _chapterTicks.Children.Count > 0;
         _chapterTicks.Children.Clear();
         if (_editing || _length <= 0 || _canvas.ActualWidth <= Inset * 2 || _chapters.Count == 0) return;
+        // Chapter marks arriving with a clip's details fade in (200 ms) instead of popping onto the bar
+        if (!hadTicks && AnimationsEnabled)
+        {
+            int token = ++_tickFade;
+            _chapterTicks.Opacity = 0;
+            Motion.Drive(200, p => _chapterTicks.Opacity = 0.88 * p, () => _chapterTicks.Opacity = 0.88, () => token == _tickFade);
+        }
         // Canvas placement keeps the ticks aligned with the thumb without adding pointer targets.
         foreach (var chapter in _chapters)
         {
@@ -363,7 +450,7 @@ public sealed class Timeline : UserControl
         ShowHover(x, chapter.Start, preview: false);
         if (_hoverText.Text != MediaFolder.FormatTime(chapter.Start))
             throw new InvalidOperationException("Scrubbing tooltip did not use the normal time.");
-        _hoverBox.Visibility = Visibility.Collapsed;
+        _hoverBox.Visibility = Visibility.Collapsed; _hoverShown = false;
     }
 
     private string ChapterAtPointer(double x)
@@ -412,43 +499,74 @@ public sealed class Timeline : UserControl
             _pieceLayer.Children.Clear(); _labelLayer.Children.Clear();
             _boxes.Clear(); _labels.Clear(); _labelHosts.Clear(); _labelFade.Clear(); _labelLevel.Clear(); _stripes.Clear(); _stripesBuiltFor.Clear();
             _builtCount = count;
+            _pills.Clear(); _gaps.Clear(); _gapLayer.Children.Clear();
+            // The picture strip sits under the sections, and the gaps between sections are drawn over it
+            _pieceLayer.Children.Add(_film);
+            _pieceLayer.Children.Add(_gapLayer);
             for (int i = 0; i < count; i++)
             {
-                var label = new TextBlock { FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(6, 0, 6, 1) };
+                var label = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
                 Typography.SetNumeralAlignment(label, FontNumeralAlignment.Tabular);
+                // Over pictures the label sits on a small dark pill so it stays readable
+                var pill = new Border { CornerRadius = new CornerRadius(3), Padding = new Thickness(5, 0, 5, 1), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = label, IsHitTestVisible = false };
                 var stripes = new Microsoft.UI.Xaml.Shapes.Path { Stroke = _stripe, StrokeThickness = 1, IsHitTestVisible = false };
                 var content = new Grid { IsHitTestVisible = false }; content.Children.Add(stripes);
-                var box = new Border { Height = StripHeight, CornerRadius = new CornerRadius(4), Child = content, IsHitTestVisible = false };
-                var host = new Grid { Height = StripHeight, IsHitTestVisible = false }; host.Children.Add(label);
-                _boxes.Add(box); _labels.Add(label); _labelHosts.Add(host); _labelFade.Add(-1); _labelLevel.Add(-1);
+                var box = new Border { Height = StripHeight, CornerRadius = new CornerRadius(4), Child = content, IsHitTestVisible = false, BackgroundTransition = BoxFade() };
+                var host = new Grid { Height = StripHeight, IsHitTestVisible = false }; host.Children.Add(pill);
+                _boxes.Add(box); _labels.Add(label); _pills.Add(pill); _labelHosts.Add(host); _labelFade.Add(-1); _labelLevel.Add(-1);
                 _stripes.Add(stripes); _stripesBuiltFor.Add(-1);
                 _pieceLayer.Children.Add(box); _labelLayer.Children.Add(host);
+                if (i < count - 1)
+                {
+                    var gap = new Rectangle { Width = PieceGap, Height = StripHeight, Fill = _gapBrush, IsHitTestVisible = false };
+                    Canvas.SetTop(gap, LabelLane + StripTop);
+                    _gaps.Add(gap); _gapLayer.Children.Add(gap);
+                }
             }
             if (count > 0) _pieceLayer.Children.Add(_selectionFrame);
         }
-        foreach (var element in new UIElement[] { _normalTrack, _played, _thumb }) element.Visibility = edit ? Visibility.Collapsed : Visibility.Visible;
-        foreach (var element in new UIElement[] { _pieceLayer, _labelLayer, _snapLayer, _playhead, _startHandle, _endHandle, _startTime, _endTime }) element.Visibility = edit ? Visibility.Visible : Visibility.Collapsed;
-        _normalTrack.Width = TrackWidth;
-        Canvas.SetLeft(_normalTrack, Inset); Canvas.SetTop(_normalTrack, LabelLane + 8);
-        Canvas.SetLeft(_played, Inset); Canvas.SetTop(_played, LabelLane + 8);
+        foreach (var element in new UIElement[] { _normalTrack, _played }) element.Visibility = edit && !_holdNormal ? Visibility.Collapsed : Visibility.Visible;
+        _thumb.Visibility = edit ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var element in new UIElement[] { _pieceLayer, _labelLayer, _snapLayer, _playhead, _startHandle, _endHandle, _startTime, _endTime, _overview }) element.Visibility = edit ? Visibility.Visible : Visibility.Collapsed;
+        _normalTrack.Width = ThinWidth;
+        // On the track line of whichever bar is showing, so the thin bar can cross-fade with the strip while Trim opens or closes
+        Canvas.SetLeft(_normalTrack, ThinInset); Canvas.SetTop(_normalTrack, TrackCenter - 2);
+        Canvas.SetLeft(_played, ThinInset); Canvas.SetTop(_played, TrackCenter - 2);
         Canvas.SetTop(_thumb, LabelLane + 3);
         Canvas.SetTop(_notchTick, LabelLane + StripTop - 4);
         if (edit)
         {
+            bool film = UpdateFilm();
             double selectedX = 0, selectedW = 0;
             for (int i = 0; i < count; i++)
             {
                 var piece = pieces[i]; var box = _boxes[i];
-                double x = XDraw(piece.Start), w = Math.Max(1, XDraw(piece.End) - x - (i == count - 1 ? 0 : PieceGap));
+                // Zoomed, a section can be partly or wholly outside the view: draw only the part on the track
+                double rawX = XDraw(piece.Start), rawEnd = XDraw(piece.End) - (i == count - 1 ? 0 : PieceGap);
+                double x = ClampX(rawX), w = Math.Max(0, ClampX(rawEnd) - x);
+                var shown = w >= 0.5 ? Visibility.Visible : Visibility.Collapsed;
+                box.Visibility = _labelHosts[i].Visibility = shown;
+                w = Math.Max(1, w);
                 box.Width = w;
-                box.Background = !piece.Keep ? _removed : i == selectedIndex ? _selectedFill : _kept;
+                box.Background = !piece.Keep ? (film ? _removedOver : _removed) : i == selectedIndex ? (film ? _selectedOver : _selectedFill) : (film ? _keptOver : _kept);
                 box.BorderBrush = piece.Keep ? null : _removedEdge;
                 box.BorderThickness = new Thickness(piece.Keep ? 0 : 1);
+                // Inside a section the rounded corners only belong at its real ends, not where the view cuts it
+                double leftR = rawX >= Inset - 0.5 ? 4 : 0, rightR = rawEnd <= Inset + TrackWidth + 0.5 ? 4 : 0;
+                box.CornerRadius = new CornerRadius(leftR, rightR, rightR, leftR);
                 Canvas.SetLeft(box, x); Canvas.SetTop(box, LabelLane + StripTop);
                 var host = _labelHosts[i];
                 host.Width = w;
                 Canvas.SetLeft(host, x); Canvas.SetTop(host, LabelLane + StripTop);
+                _pills[i].MaxWidth = Math.Max(0, w - 8);
+                _pills[i].Background = film && _labels[i].Text.Length > 0 ? _pillOver : _clear;
                 if (i == selectedIndex) { selectedX = x; selectedW = w; }
+                if (i < _gaps.Count)
+                {
+                    double gx = XDraw(piece.End) - PieceGap;
+                    _gaps[i].Visibility = gx >= Inset && gx + PieceGap <= Inset + TrackWidth ? Visibility.Visible : Visibility.Collapsed;
+                    Canvas.SetLeft(_gaps[i], gx);
+                }
 
                 var stripes = _stripes[i];
                 if (piece.Keep) stripes.Visibility = Visibility.Collapsed;
@@ -462,22 +580,290 @@ public sealed class Timeline : UserControl
                 SetLabel(i, piece.Keep, w, piece.Length, now);
                 _labels[i].Foreground = piece.Keep ? _white : _removedText;
             }
-            PlaceSelectionFrame(selectedIndex, selectedX, selectedW, now);
+            double eased = PlaceSelectionFrame(selectedIndex, selectedX, selectedW, now);
 
             var selected = pieces[selectedIndex];
             _startHandle.IsEnabled = _endHandle.IsEnabled = plan.HasKeyframes;
-            Canvas.SetLeft(_startHandle, XDraw(selected.Start) - HandleWidth / 2);
-            Canvas.SetLeft(_endHandle, XDraw(selected.End) - HandleWidth / 2);
+            // The handles glide with the selection outline after an edit made by a key or a button
+            double sTarget = XDraw(selected.Start), eTarget = XDraw(selected.End);
+            double sx = _frameAnimating && !double.IsNaN(_hsShown) ? _hsFrom + (sTarget - _hsFrom) * eased : sTarget;
+            double ex = _frameAnimating && !double.IsNaN(_heShown) ? _heFrom + (eTarget - _heFrom) * eased : eTarget;
+            _hsShown = sx; _heShown = ex;
+            _startHandle.Visibility = InTrack(sx) ? Visibility.Visible : Visibility.Collapsed;
+            _endHandle.Visibility = InTrack(ex) ? Visibility.Visible : Visibility.Collapsed;
+            Canvas.SetLeft(_startHandle, sx - HandleWidth / 2);
+            Canvas.SetLeft(_endHandle, ex - HandleWidth / 2);
             Canvas.SetTop(_startHandle, LabelLane + 4); Canvas.SetTop(_endHandle, LabelLane + 4);
             _startTime.Text = MediaFolder.FormatTime(selected.Start); _endTime.Text = MediaFolder.FormatTime(selected.End);
             _startTime.Measure(new Size(200, 24)); _endTime.Measure(new Size(200, 24));
-            double left = Math.Clamp(XDraw(selected.Start), 0, Math.Max(0, Width_ - _startTime.DesiredSize.Width));
-            double right = Math.Clamp(XDraw(selected.End) - _endTime.DesiredSize.Width, 0, Math.Max(0, Width_ - _endTime.DesiredSize.Width));
+            double left = Math.Clamp(ClampX(sx), 0, Math.Max(0, Width_ - _startTime.DesiredSize.Width));
+            double right = Math.Clamp(ClampX(ex) - _endTime.DesiredSize.Width, 0, Math.Max(0, Width_ - _endTime.DesiredSize.Width));
             Canvas.SetLeft(_startTime, left); Canvas.SetLeft(_endTime, right);
             _endTime.Visibility = right > left + _startTime.DesiredSize.Width + 8 ? Visibility.Visible : Visibility.Collapsed;
+            PlaceOverview();
         }
-        else _frameIndex = -1;
+        else { _frameIndex = -1; _hsShown = _heShown = double.NaN; }
         UpdateCursorShapes();
+    }
+
+    // ---------- the picture strip ----------
+
+    /// <summary>
+    /// Lays the picture strip along the track: one small frame per tile, taken from the seek bar's preview frames at the
+    /// time under the tile's centre (so zooming in shows the frames for the part on screen). Tiles fade in as their frames
+    /// are written. True once any tile has a picture; until then the sections keep their plain look.
+    /// </summary>
+    private bool UpdateFilm()
+    {
+        var previews = _previews;
+        double aspect = Math.Clamp(previews?.Aspect ?? 16.0 / 9, 1, 2.4);
+        double tileW = Math.Round(StripHeight * aspect);
+        int n = previews == null ? 0 : (int)Math.Ceiling(TrackWidth / tileW);
+        while (_tiles.Count < n)
+        {
+            var tile = new Image { Stretch = Stretch.UniformToFill, Height = StripHeight, Opacity = 0, IsHitTestVisible = false, OpacityTransition = TileFade() };
+            Canvas.SetTop(tile, LabelLane + StripTop);
+            _tiles.Add(tile); _film.Children.Add(tile);
+        }
+        while (_tiles.Count > n) { _film.Children.Remove(_tiles[^1]); _tiles.RemoveAt(_tiles.Count - 1); }
+        if (Math.Abs(_filmClipWidth - TrackWidth) > 0.5)
+        {
+            _filmClipWidth = TrackWidth;
+            _film.Clip = new RectangleGeometry { Rect = new Rect(Inset, LabelLane + StripTop, TrackWidth, StripHeight) };
+        }
+        bool any = false, missing = false;
+        for (int i = 0; i < _tiles.Count; i++)
+        {
+            var tile = _tiles[i];
+            tile.Width = tileW;
+            Canvas.SetLeft(tile, Inset + i * tileW);
+            var frame = previews.FrameAt(TimeAt(Inset + (i + 0.5) * tileW));
+            if (!ReferenceEquals(tile.Source, frame)) tile.Source = frame;
+            tile.Opacity = frame != null ? 1 : 0;
+            if (frame != null) any = true; else missing = true;
+        }
+        _filmHasFrames = any;
+        // Frames are still being written: look again shortly, until every tile has one
+        if (missing && _editing)
+        {
+            if (_filmTimer == null)
+            {
+                _filmTimer = DispatcherQueue.CreateTimer();
+                _filmTimer.Interval = TimeSpan.FromMilliseconds(300);
+                _filmTimer.Tick += (_, _) => { if (_editing && _previews != null) QueueRefresh(); else _filmTimer.Stop(); };
+            }
+            if (!_filmTimer.IsRunning) _filmTimer.Start();
+        }
+        else _filmTimer?.Stop();
+        return any;
+    }
+
+    // ---------- zoom ----------
+
+    /// <summary>Test only: the view, the picture strip and the overview, for the log.</summary>
+    internal string Describe() =>
+        $"zoom={Zoom:0.00}; view={_viewStart:0.00}+{_viewSpan:0.00}; target={_viewStartTo:0.00}+{_viewSpanTo:0.00}; tiles={_tiles.Count}; " +
+        $"filled={_tiles.Count(t => t.Source != null)}; film={_filmHasFrames}; overview={_overview.Opacity:0.00}; head={(_playhead.Visibility == Visibility.Visible ? "shown" : "hidden")}; " +
+        $"start={(_startHandle.Visibility == Visibility.Visible ? Canvas.GetLeft(_startHandle).ToString("0") : "hidden")}; end={(_endHandle.Visibility == Visibility.Visible ? Canvas.GetLeft(_endHandle).ToString("0") : "hidden")}; width={Width_:0}";
+
+    /// <summary>How far in Thomas has zoomed (1 = the whole video on the strip).</summary>
+    public double Zoom => _length <= 0 ? 1 : _length / Math.Max(1e-9, _viewSpanTo);
+
+    /// <summary>The deepest zoom: about two seconds across the strip, never more than 400 times.</summary>
+    public double MaxZoom => _length <= 0 ? 1 : Math.Clamp(_length / 2, 1, 400);
+
+    private void ResetView()
+    {
+        _viewStart = _viewStartTo = 0;
+        _viewSpan = _viewSpanTo = Math.Max(_length, 1e-6);
+        _viewAnimating = false;
+        _autoPan = false;
+        _overviewDragging = false;
+        _overviewShown = _overviewTo = 0;
+        _overviewFading = false;
+        _overview.Opacity = 0;
+        ZoomChanged?.Invoke(1);
+    }
+
+    /// <summary>Asks for a new view; it glides there (or jumps without Windows animations).</summary>
+    private void SetView(double start, double span, bool animate, bool byThomas)
+    {
+        if (!_editing || _length <= 0) return;
+        span = Math.Clamp(span, _length / MaxZoom, _length);
+        start = Math.Clamp(start, 0, Math.Max(0, _length - span));
+        bool changed = Math.Abs(start - _viewStartTo) > 1e-9 || Math.Abs(span - _viewSpanTo) > 1e-9;
+        _viewStartTo = start; _viewSpanTo = span;
+        if (byThomas) _viewTouched = Stopwatch.GetTimestamp();
+        if (!animate || !AnimationsEnabled)
+        {
+            _viewStart = start; _viewSpan = span; _viewAnimating = false;
+            ViewMoved();
+        }
+        else if (changed && !_viewAnimating)
+        {
+            _viewAnimating = true; _viewLast = Stopwatch.GetTimestamp();
+            StartRendering();
+        }
+        FadeOverview(span < _length - 1e-6);
+        if (changed) ZoomChanged?.Invoke(Zoom);
+    }
+
+    /// <summary>Zooms by a factor around a spot on the strip (the pointer), or around the playhead when it is on screen.</summary>
+    public void ZoomBy(double factor, double? anchorX = null)
+    {
+        if (!_editing || _length <= 0 || factor <= 0) return;
+        double headFrac = (_time - _viewStartTo) / _viewSpanTo;
+        double frac = anchorX.HasValue ? Math.Clamp((anchorX.Value - Inset) / TrackWidth, 0, 1)
+            : headFrac >= 0 && headFrac <= 1 ? headFrac : 0.5;
+        double anchorTime = _viewStartTo + frac * _viewSpanTo;
+        double span = Math.Clamp(_viewSpanTo / factor, _length / MaxZoom, _length);
+        SetView(anchorTime - frac * span, span, animate: true, byThomas: true);
+    }
+
+    /// <summary>The zoom slider: a zoom level, kept around the playhead.</summary>
+    public void SetZoom(double zoom) => ZoomBy(Math.Clamp(zoom, 1, MaxZoom) / Zoom);
+
+    /// <summary>Back to the whole video.</summary>
+    public void ZoomToFit() => SetView(0, _length, animate: true, byThomas: true);
+
+    /// <summary>
+    /// While playing (or after a jump by key), a zoomed strip keeps the playhead in view: when it reaches the right edge the
+    /// view pages on so the playhead sits near the left. Not while Thomas is dragging or has just moved the view himself.
+    /// </summary>
+    private void KeepPlayheadInView()
+    {
+        if (!_editing || _viewSpanTo >= _length - 1e-6 || IsDragging || _overviewDragging) return;
+        if (Stopwatch.GetElapsedTime(_viewTouched).TotalMilliseconds < 1500) return;
+        double end = _viewStartTo + _viewSpanTo;
+        if (_time >= _viewStartTo && _time <= end - _viewSpanTo * 0.02) return;
+        SetView(_time - _viewSpanTo * 0.1, _viewSpanTo, animate: true, byThomas: false);
+    }
+
+    /// <summary>The view changed: everything on the strip moves with it, snap marks included.</summary>
+    private void ViewMoved()
+    {
+        for (int i = 0; i < _targetX.Count; i++)
+        {
+            double x = XOf(_targetTime[i]);
+            _targetX[i] = x;
+            var mark = _targetMark[i];
+            if (ReferenceEquals(mark, _ghost)) Canvas.SetLeft(_ghost, x - _ghost.Width / 2); else Canvas.SetLeft(mark, x - 1);
+            mark.Visibility = InTrack(x) ? Visibility.Visible : Visibility.Collapsed;
+        }
+        _suppressGlide = true;
+        try { Refresh(); }
+        finally { _suppressGlide = false; }
+    }
+
+    private void StepView(long now)
+    {
+        if (!_viewAnimating) return;
+        double dt = Math.Clamp(Stopwatch.GetElapsedTime(_viewLast, now).TotalMilliseconds, 0, 100);
+        _viewLast = now;
+        double k = 1 - Math.Exp(-dt / ViewEaseMs);
+        _viewStart += (_viewStartTo - _viewStart) * k;
+        _viewSpan += (_viewSpanTo - _viewSpan) * k;
+        // Done once nothing would move by more than a tenth of a pixel
+        double px = TrackWidth / Math.Max(1e-9, _viewSpanTo);
+        if (Math.Abs(_viewStart - _viewStartTo) * px < 0.1 && Math.Abs(_viewSpan - _viewSpanTo) * px < 0.1)
+        {
+            _viewStart = _viewStartTo; _viewSpan = _viewSpanTo; _viewAnimating = false;
+        }
+        ViewMoved();
+    }
+
+    /// <summary>While a drag goes past either end of a zoomed strip, the view slides that way (faster the further out).</summary>
+    private void StepAutoPan(long now)
+    {
+        if (!_autoPan) return;
+        double dt = Math.Clamp(Stopwatch.GetElapsedTime(_autoPanLast, now).TotalMilliseconds, 0, 50);
+        _autoPanLast = now;
+        double over = _pointerX < Inset ? _pointerX - Inset : _pointerX > Inset + TrackWidth ? _pointerX - (Inset + TrackWidth) : 0;
+        if (!IsDragging || !Zoomed || over == 0) { _autoPan = false; return; }
+        double pxPerSecond = Math.Sign(over) * Math.Clamp(Math.Abs(over), 6, 90) * 10;
+        double start = Math.Clamp(_viewStart + pxPerSecond * dt / 1000 / TrackWidth * _viewSpan, 0, Math.Max(0, _length - _viewSpan));
+        if (Math.Abs(start - _viewStart) < 1e-9) return;
+        _viewStart = _viewStartTo = start; _viewAnimating = false; _viewTouched = Stopwatch.GetTimestamp();
+        ViewMoved();
+        if (_dragPiece >= 0) MoveEdge(_pointerX); else if (_scrubbing) ScrubToPointer(_pointerX);
+        ZoomChanged?.Invoke(Zoom);
+    }
+
+    private void OnWheel(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_editing || _length <= 0 || IsDragging) return;
+        var point = e.GetCurrentPoint(_canvas);
+        int delta = point.Properties.MouseWheelDelta;
+        bool sideways = point.Properties.IsHorizontalMouseWheel;
+        bool ctrl = (e.KeyModifiers & VirtualKeyModifiers.Control) != 0;
+        if (ctrl && !sideways) ZoomBy(Math.Pow(1.25, delta / 120.0), point.Position.X);
+        else if (_viewSpanTo < _length - 1e-6)
+            SetView(_viewStartTo + _viewSpanTo * 0.12 * (delta / 120.0) * (sideways ? 1 : -1), _viewSpanTo, animate: true, byThomas: true);
+        else return;
+        e.Handled = true;
+    }
+
+    // ---------- the overview under a zoomed strip ----------
+
+    private double OverviewX(double seconds) => Inset + (_length <= 0 ? 0 : Math.Clamp(seconds / _length, 0, 1)) * TrackWidth;
+
+    private void PlaceOverview()
+    {
+        if (_length <= 0) return;
+        _overviewTrack.Width = TrackWidth;
+        Canvas.SetLeft(_overviewTrack, Inset);
+        double left = OverviewX(_viewStart), width = Math.Max(10, _viewSpan / _length * TrackWidth);
+        left = Math.Clamp(left, Inset, Math.Max(Inset, Inset + TrackWidth - width));
+        _overviewThumb.Width = width;
+        Canvas.SetLeft(_overviewThumb, left);
+        Canvas.SetLeft(_overviewHead, OverviewX(_time) - 1);
+    }
+
+    private void FadeOverview(bool show)
+    {
+        double to = show ? 1 : 0;
+        if (to == _overviewTo) return;
+        _overviewTo = to;
+        if (!AnimationsEnabled) { _overviewShown = to; _overview.Opacity = to; _overviewFading = false; return; }
+        _overviewFrom = _overviewShown; _overviewStart = Stopwatch.GetTimestamp(); _overviewFading = true;
+        StartRendering();
+    }
+
+    private void StepOverviewFade(long now)
+    {
+        if (!_overviewFading) return;
+        double p = Stopwatch.GetElapsedTime(_overviewStart, now).TotalMilliseconds / OverviewFadeMs;
+        if (p >= 1) { _overviewShown = _overviewTo; _overviewFading = false; }
+        else _overviewShown = _overviewFrom + (_overviewTo - _overviewFrom) * Motion.CubicOutAt(p);
+        _overview.Opacity = _overviewShown;
+    }
+
+    private bool OverOverview(double y) => _editing && _viewSpanTo < _length - 1e-6 && y >= OverviewTop - 4;
+
+    private void SetOverviewHover(bool on)
+    {
+        if (_overviewHover == on) return;
+        _overviewHover = on;
+        // The thumb thickens under the pointer, like a scroll bar does
+        if (!AnimationsEnabled) { _overviewThumbScale.ScaleY = on ? 1.75 : 1; return; }
+        double from = _overviewThumbScale.ScaleY, to = on ? 1.75 : 1;
+        Motion.Drive(120, p => _overviewThumbScale.ScaleY = from + (to - from) * p, null, () => _overviewHover == on);
+    }
+
+    /// <summary>A press on the overview: on the thumb it is picked up; elsewhere the view glides to put that spot in the middle.</summary>
+    private void BeginOverviewDrag(double x)
+    {
+        double left = Canvas.GetLeft(_overviewThumb), width = _overviewThumb.Width;
+        _overviewGrab = x >= left - 2 && x <= left + width + 2 ? x - left : width / 2;
+        _overviewDragging = true;
+        SetOverviewHover(true);
+        MoveOverview(x);
+    }
+
+    private void MoveOverview(double x)
+    {
+        double start = (x - _overviewGrab - Inset) / TrackWidth * _length;
+        SetView(start, _viewSpanTo, animate: true, byThomas: true);
     }
 
     /// <summary>
@@ -498,8 +884,9 @@ public sealed class Timeline : UserControl
         bool first = _labelFade[i] == -1;
         if (!first && level == _labelLevel[i]) return;
         _labelLevel[i] = level;
-        if (first || !AnimationsEnabled || text.Length == 0) { _labelFade[i] = 0; label.Opacity = 1; return; }
-        _labelFade[i] = now; label.Opacity = 0; _labelsFading = true;
+        var pill = _pills[i];
+        if (first || !AnimationsEnabled || text.Length == 0) { _labelFade[i] = 0; pill.Opacity = 1; return; }
+        _labelFade[i] = now; pill.Opacity = 0; _labelsFading = true;
         StartRendering();
     }
 
@@ -513,24 +900,35 @@ public sealed class Timeline : UserControl
         return group;
     }
 
-    /// <summary>The accent outline sits on the selected piece and slides when another piece is picked (167 ms ease-out).</summary>
-    private void PlaceSelectionFrame(int index, double x, double w, long now)
+    /// <summary>
+    /// The accent outline sits on the selected piece and slides when another piece is picked or an edit moves its edges
+    /// (I, O, undo, a split; 167 ms ease-out). Not for drags (the handle already follows the pointer), zooming, panning
+    /// or a window resize. Returns the eased progress (1 when not sliding), which the handles share.
+    /// </summary>
+    private double PlaceSelectionFrame(int index, double x, double w, long now)
     {
-        if (index != _frameIndex && _frameIndex >= 0 && AnimationsEnabled && !IsDragging && _frameW > 0)
+        bool moved = _frameIndex >= 0 && (index != _frameIndex || Math.Abs(x - _frameTargetX) > 1 || Math.Abs(w - _frameTargetW) > 1);
+        bool layout = _suppressGlide || _viewAnimating || _autoPan || Math.Abs(Width_ - _frameLayoutWidth) > 0.5;
+        if (moved && !layout && AnimationsEnabled && !IsDragging && !_settling && _frameW > 0)
         {
             _frameFromX = _frameX; _frameFromW = _frameW; _frameStart = now; _frameAnimating = true;
+            _hsFrom = double.IsNaN(_hsShown) ? x : _hsShown; _heFrom = double.IsNaN(_heShown) ? x + w : _heShown;
             StartRendering();
         }
-        _frameIndex = index;
+        else if (layout) _frameAnimating = false;
+        _frameIndex = index; _frameTargetX = x; _frameTargetW = w; _frameLayoutWidth = Width_;
+        double e = 1;
         if (_frameAnimating)
         {
             double p = Stopwatch.GetElapsedTime(_frameStart, now).TotalMilliseconds / FrameMs;
             if (p >= 1 || IsDragging) _frameAnimating = false;
-            else { double e = Motion.EaseOut(p); x = _frameFromX + (x - _frameFromX) * e; w = _frameFromW + (w - _frameFromW) * e; }
+            else { e = Motion.EaseOut(p); x = _frameFromX + (x - _frameFromX) * e; w = _frameFromW + (w - _frameFromW) * e; }
         }
         _frameX = x; _frameW = w;
         _selectionFrame.Width = Math.Max(4, w);
+        _selectionFrame.Visibility = w >= 1 ? Visibility.Visible : Visibility.Collapsed;
         Canvas.SetLeft(_selectionFrame, x); Canvas.SetTop(_selectionFrame, LabelLane + StripTop);
+        return e;
     }
 
     private void StartRendering()
@@ -545,11 +943,17 @@ public sealed class Timeline : UserControl
         long now = Stopwatch.GetTimestamp();
         bool glided = _gliding;
         if (glided) _dragVisX = GlideX(now);
-        if (_settling || _frameAnimating || glided) Refresh();
+        bool viewMoving = _viewAnimating;
+        StepView(now);
+        StepAutoPan(now);
+        StepOverviewFade(now);
+        if (!viewMoving && (_settling || _frameAnimating || glided)) Refresh();
         else if (_headCatch) UpdateCursorShapes();
         StepStates(now);
         StepLabelFades(now);
-        if (_settling || _frameAnimating || _gliding || _headCatch || _labelsFading || _headState.Animating || _startState.Animating || _endState.Animating) return;
+        StepHoverFade(now);
+        if (_settling || _frameAnimating || _gliding || _headCatch || _labelsFading || _headState.Animating || _startState.Animating || _endState.Animating
+            || _viewAnimating || _autoPan || _overviewFading || _hoverFading) return;
         CompositionTarget.Rendering -= OnRendering;
         _rendering = false;
     }
@@ -563,8 +967,8 @@ public sealed class Timeline : UserControl
             long start = _labelFade[i];
             if (start <= 0) continue;
             double p = Stopwatch.GetElapsedTime(start, now).TotalMilliseconds / LabelFadeMs;
-            if (p >= 1) { _labelFade[i] = 0; _labels[i].Opacity = 1; }
-            else { _labels[i].Opacity = p; any = true; }
+            if (p >= 1) { _labelFade[i] = 0; _pills[i].Opacity = 1; }
+            else { _pills[i].Opacity = p; any = true; }
         }
         _labelsFading = any;
     }
@@ -668,9 +1072,16 @@ public sealed class Timeline : UserControl
         if (double.IsNaN(_shownX) || Math.Abs(x - _shownX) >= 0.05)
         {
             _shownX = x;
-            _played.Width = Math.Max(0, x - Inset);
+            _played.Width = _editing ? ThinPlayedWidth : Math.Max(0, x - Inset);
             Canvas.SetLeft(_thumb, x - 7);
             Canvas.SetLeft(_playhead, x);
+        }
+        if (_editing)
+        {
+            // Zoomed, the playhead can be off screen; the overview's accent mark still shows where it is
+            var headShown = InTrack(x) ? Visibility.Visible : Visibility.Collapsed;
+            if (_playhead.Visibility != headShown && _plan != null) _playhead.Visibility = headShown;
+            Canvas.SetLeft(_overviewHead, OverviewX(_scrubbing ? _scrubTime : _time) - 1);
         }
         SetState(_dotState, _hover || _scrubbing ? 1 : 0);
     }
@@ -702,7 +1113,15 @@ public sealed class Timeline : UserControl
     {
         var pt = e.GetCurrentPoint(_canvas);
         double x = pt.Position.X, y = pt.Position.Y;
-        if (_length <= 0 || !pt.Properties.IsLeftButtonPressed || IsDragging) return;
+        if (_length <= 0 || !pt.Properties.IsLeftButtonPressed || IsDragging || _overviewDragging) return;
+        if (OverOverview(y))
+        {
+            BeginOverviewDrag(x);
+            HideHover();
+            _canvas.CapturePointer(e.Pointer);
+            e.Handled = true;
+            return;
+        }
         bool grab = OverPlayhead(x, y);
         if (y < LabelLane && !grab) return;
         _settling = false; _dragSnap = double.NaN;
@@ -753,6 +1172,22 @@ public sealed class Timeline : UserControl
         var position = e.GetCurrentPoint(_canvas).Position;
         double x = position.X;
         _hover = true;
+        _pointerX = x;
+        if (_overviewDragging) { MoveOverview(x); return; }
+        // Dragging past either end of a zoomed strip slides the view that way (StepAutoPan)
+        if (IsDragging && Zoomed && (x < Inset || x > Inset + TrackWidth) && !_autoPan)
+        {
+            _autoPan = true; _autoPanLast = Stopwatch.GetTimestamp();
+            StartRendering();
+        }
+        if (!IsDragging && OverOverview(position.Y))
+        {
+            HideHover();
+            SetOverviewHover(true);
+            ProtectedCursor = GrabCursor;
+            return;
+        }
+        SetOverviewHover(false);
         if (_dragPiece >= 0)
         {
             // Timing for the log at drag end: how long each move takes, and the longest gap between moves
@@ -763,13 +1198,7 @@ public sealed class Timeline : UserControl
             _dragMoves++; _dragWorkMs += ms; _dragMaxWorkMs = Math.Max(_dragMaxWorkMs, ms);
             _dragLastMove = Stopwatch.GetTimestamp();
         }
-        else if (_scrubbing)
-        {
-            // The playhead is placed straight from the pointer, with nothing in between
-            _scrubTime = TimeAt(x - _grabOffset);
-            ShowHover(XOf(_scrubTime), _scrubTime);
-            if (_scrubTime != _scrubSent) { _scrubSent = _scrubTime; DragMoved?.Invoke(_scrubTime, false); }
-        }
+        else if (_scrubbing) ScrubToPointer(x);
         else
         {
             double t = TimeAt(x);
@@ -782,6 +1211,15 @@ public sealed class Timeline : UserControl
             if (over != _overPlayhead) { _overPlayhead = over; SetPlayheadState(); }
             SetHandleStates();
         }
+        UpdateCursorShapes();
+    }
+
+    /// <summary>The playhead is placed straight from the pointer, with nothing in between.</summary>
+    private void ScrubToPointer(double x)
+    {
+        _scrubTime = TimeAt(x - _grabOffset);
+        ShowHover(ClampX(XOf(_scrubTime)), _scrubTime);
+        if (_scrubTime != _scrubSent) { _scrubSent = _scrubTime; DragMoved?.Invoke(_scrubTime, false); }
         UpdateCursorShapes();
     }
 
@@ -859,7 +1297,8 @@ public sealed class Timeline : UserControl
     {
         double x = pointerX - _grabOffset;
         int hold = -1;
-        double asked = pointerX <= 0 ? 0 : pointerX >= Width_ ? _length : TimeAt(x);
+        // Past the end of the bar means the end of the video, unless the strip is zoomed and more of the video lies that way
+        double asked = pointerX <= 0 && _viewStart <= 1e-6 ? 0 : pointerX >= Width_ && _viewStart + _viewSpan >= _length - 1e-6 ? _length : TimeAt(x);
         bool atEndpoint = asked == 0 || asked == _length;
         if (!atEndpoint && SnapEnabled && _targetX.Count > 0)
         {
@@ -913,11 +1352,19 @@ public sealed class Timeline : UserControl
         if (result.Value.Index != _selected) { _selected = result.Value.Index; SelectionChanged?.Invoke(); }
         Refresh();
         if (keyChanged) DragMoved?.Invoke(t, false);
-        ShowHover(_dragVisX, t);
+        ShowHover(ClampX(_dragVisX), t);
     }
 
     private void OnReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (_overviewDragging)
+        {
+            _overviewDragging = false;
+            _canvas.ReleasePointerCapture(e.Pointer);
+            SetOverviewHover(OverOverview(e.GetCurrentPoint(_canvas).Position.Y));
+            e.Handled = true;
+            return;
+        }
         if (!IsDragging) return;
         double x = e.GetCurrentPoint(_canvas).Position.X;
         if (_dragPiece >= 0) MoveEdge(x); else _scrubTime = TimeAt(x - _grabOffset);
@@ -930,6 +1377,8 @@ public sealed class Timeline : UserControl
     private void EndDrag(bool commit)
     {
         bool wasScrubbing = _scrubbing;
+        _overviewDragging = false;
+        _autoPan = false;
         if (_dragPiece >= 0)
         {
             int original = _dragPiece; _dragPiece = -1;
@@ -956,8 +1405,7 @@ public sealed class Timeline : UserControl
             DragEnded?.Invoke(_time);
             UpdateCursorShapes();
         }
-        _hoverBox.Visibility = Visibility.Collapsed;
-        _preview.Visibility = Visibility.Collapsed;
+        HideHover();
         ProtectedCursor = null;
         // After a drag the playhead is still under the pointer, so it keeps its "can be picked up" look
         _overPlayhead = wasScrubbing && commit && _hover;
@@ -1038,13 +1486,16 @@ public sealed class Timeline : UserControl
         _hoverBox.Measure(new Size(Math.Min(272, Width_), 40));
         Canvas.SetLeft(_hoverBox, Math.Clamp(x - _hoverBox.DesiredSize.Width / 2, 0, Math.Max(0, Width_ - _hoverBox.DesiredSize.Width)));
         Canvas.SetTop(_hoverBox, 0);
-        if (preview) ShowPreview(x, seconds); else _preview.Visibility = Visibility.Collapsed;
+        bool wasShown = _hoverShown;
+        _hoverShown = true;
+        if (preview) ShowPreview(x, seconds); else { _preview.Visibility = Visibility.Collapsed; _previewShown = false; }
+        if (!wasShown) StartHoverFade(true);
     }
 
     private void ShowPreview(double x, double seconds)
     {
         var frame = _previews?.FrameAt(seconds);
-        if (frame == null) { _preview.Visibility = Visibility.Collapsed; return; }
+        if (frame == null) { _preview.Visibility = Visibility.Collapsed; _previewShown = false; return; }
         double aspect = Math.Clamp(_previews.Aspect, 0.5, 4);
         double w = aspect >= 2 ? 256 : 192, h = Math.Round(w / aspect);
         _preview.Width = w; _preview.Height = h;
@@ -1052,22 +1503,83 @@ public sealed class Timeline : UserControl
         Canvas.SetLeft(_preview, Math.Clamp(x - w / 2, 0, Math.Max(0, Width_ - w)));
         Canvas.SetTop(_preview, -h - 4);
         _preview.Visibility = Visibility.Visible;
+        // The picture arriving while the time is already up rises in on its own
+        if (!_previewShown && _hoverShown && !_hoverFading) { _previewShown = true; StartHoverFade(true, previewOnly: true); }
+        _previewShown = true;
+    }
+
+    // ---------- the hover time and picture: they rise 4 px and fade in (120 ms), and fade out (90 ms) ----------
+
+    private bool _hoverFading, _hoverIn, _hoverPreviewOnly;
+    private long _hoverFadeStart;
+    private double _hoverFadeFrom;
+
+    private void StartHoverFade(bool show, bool previewOnly = false)
+    {
+        _hoverIn = show;
+        _hoverPreviewOnly = previewOnly;
+        if (!AnimationsEnabled)
+        {
+            SetHoverLook(show ? 1 : 0, previewOnly);
+            if (!show) { _hoverBox.Visibility = Visibility.Collapsed; _preview.Visibility = Visibility.Collapsed; }
+            _hoverFading = false;
+            return;
+        }
+        _hoverFadeFrom = previewOnly ? 0 : _hoverFading ? _hoverBox.Opacity : show ? 0 : 1;
+        _hoverFadeStart = Stopwatch.GetTimestamp();
+        _hoverFading = true;
+        SetHoverLook(_hoverFadeFrom, previewOnly);
+        StartRendering();
+    }
+
+    private void SetHoverLook(double v, bool previewOnly)
+    {
+        if (!previewOnly)
+        {
+            _hoverBox.Opacity = v;
+            ((TranslateTransform)_hoverBox.RenderTransform).Y = (1 - v) * 4;
+        }
+        _preview.Opacity = v;
+        ((TranslateTransform)_preview.RenderTransform).Y = (1 - v) * 4;
+    }
+
+    private void StepHoverFade(long now)
+    {
+        if (!_hoverFading) return;
+        double ms = _hoverIn ? 120 : 90;
+        double p = Stopwatch.GetElapsedTime(_hoverFadeStart, now).TotalMilliseconds / ms;
+        double to = _hoverIn ? 1 : 0;
+        if (p >= 1)
+        {
+            _hoverFading = false;
+            SetHoverLook(to, _hoverPreviewOnly);
+            if (!_hoverIn) { _hoverBox.Visibility = Visibility.Collapsed; _preview.Visibility = Visibility.Collapsed; }
+            return;
+        }
+        SetHoverLook(_hoverFadeFrom + (to - _hoverFadeFrom) * Motion.CubicOutAt(p), _hoverPreviewOnly);
+    }
+
+    private void HideHover()
+    {
+        if (!_hoverShown) { _hoverBox.Visibility = Visibility.Collapsed; _preview.Visibility = Visibility.Collapsed; return; }
+        _hoverShown = false; _previewShown = false;
+        StartHoverFade(false);
     }
 
     /// <summary>
     /// The editing strip grows out of the thin play bar (held at its start pose from the first frame). The section times
     /// and labels are not part of the growing shape: they stay hidden until the strip is nearly full size, then fade in.
     /// </summary>
-    public Motion.Tween[] ExpandTweens(int ms)
+    public Motion.Tween[] ExpandTweens(int ms, Motion.Curve curve = Motion.Curve.EaseOut)
     {
         int delay = (int)(ms * 0.55), rest = ms - delay;
         return new Motion.Tween[]
         {
-            new(_pieceLayer.RenderTransform, "ScaleY", 4.0 / StripHeight, 1, ms),
-            new(_pieceLayer, "Opacity", 0.4, 1, ms),
-            new(_startHandle, "Opacity", 0, 1, ms),
-            new(_endHandle, "Opacity", 0, 1, ms),
-            new(_playhead, "Opacity", 0, 1, ms),
+            new(_pieceLayer.RenderTransform, "ScaleY", 4.0 / StripHeight, 1, ms, curve),
+            new(_pieceLayer, "Opacity", 0, 1, ms, curve),
+            new(_startHandle, "Opacity", 0, 1, ms, curve),
+            new(_endHandle, "Opacity", 0, 1, ms, curve),
+            new(_playhead, "Opacity", 0, 1, ms, curve),
             new(_labelLayer, "Opacity", 0, 1, rest, DelayMs: delay),
             new(_startTime, "Opacity", 0, 1, rest, DelayMs: delay),
             new(_endTime, "Opacity", 0, 1, rest, DelayMs: delay),
@@ -1077,13 +1589,57 @@ public sealed class Timeline : UserControl
     /// <summary>The reverse: the labels are gone by the half way point, and the strip flattens back into the thin play bar.</summary>
     public Microsoft.UI.Xaml.Media.Animation.Timeline[] CollapseAnimations(int ms) => new Microsoft.UI.Xaml.Media.Animation.Timeline[]
     {
-        Motion.Anim(_pieceLayer.RenderTransform, "ScaleY", 1, 4.0 / StripHeight, ms),
-        Motion.Anim(_pieceLayer, "Opacity", 1, 0.4, ms),
+        Motion.CubicOut(_pieceLayer.RenderTransform, "ScaleY", 1, 4.0 / StripHeight, ms),
+        Motion.Linear(_pieceLayer, "Opacity", 1, 0, ms),
         Motion.Anim(_startHandle, "Opacity", 1, 0, ms),
         Motion.Anim(_endHandle, "Opacity", 1, 0, ms),
         Motion.Anim(_labelLayer, "Opacity", 1, 0, ms / 2),
         Motion.Anim(_startTime, "Opacity", 1, 0, ms / 2),
         Motion.Anim(_endTime, "Opacity", 1, 0, ms / 2),
         Motion.Anim(_playhead, "Opacity", 1, 0, ms),
+        Motion.Anim(_overview, "Opacity", _overview.Opacity, 0, ms / 2),
+    };
+}
+
+public sealed partial class Timeline
+{
+    /// <summary>
+    /// While Trim opens or closes, the thin bar (its grey track and orange played part) stays drawn on the strip's track
+    /// line and cross-fades with the strip, instead of vanishing or popping in on one frame (Thomas, 2026-12-09).
+    /// </summary>
+    private bool _holdNormal;
+
+    /// <summary>The thin bar's own geometry (7 px in from each end), kept while it is drawn over the strip, so it does not shift when Trim closes.</summary>
+    private const double ThinInset = 7;
+    private double ThinWidth => Math.Max(1, Width_ - ThinInset * 2);
+    private double ThinPlayedWidth => _length > 0 ? ThinWidth * Math.Clamp(_time / _length, 0, 1) : 0;
+
+    /// <summary>Keeps the thin bar drawn during the Trim motion, starting at <paramref name="opacity"/>.</summary>
+    public void HoldNormalBar(double opacity)
+    {
+        _holdNormal = true;
+        _played.Width = ThinPlayedWidth;
+        _normalTrack.Opacity = _played.Opacity = opacity;
+        Refresh();
+    }
+
+    /// <summary>The motion is over: the thin bar goes back to showing only outside Trim, fully opaque.</summary>
+    public void ReleaseNormalBar()
+    {
+        _holdNormal = false;
+        _normalTrack.Opacity = _played.Opacity = 1;
+        Refresh();
+    }
+
+    public Motion.Tween[] NormalBarTweens(double from, double to, int ms, int delayMs = 0) => new Motion.Tween[]
+    {
+        new(_normalTrack, "Opacity", from, to, ms, Motion.Curve.Linear, delayMs),
+        new(_played, "Opacity", from, to, ms, Motion.Curve.Linear, delayMs),
+    };
+
+    public Microsoft.UI.Xaml.Media.Animation.Timeline[] NormalBarAnimations(double from, double to, int ms, int delayMs = 0) => new Microsoft.UI.Xaml.Media.Animation.Timeline[]
+    {
+        Motion.Linear(_normalTrack, "Opacity", from, to, ms, delayMs),
+        Motion.Linear(_played, "Opacity", from, to, ms, delayMs),
     };
 }

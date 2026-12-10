@@ -60,20 +60,24 @@ public sealed partial class MainWindow
     private async void LoadMusic()
     {
         int generation = ++_musicGeneration;
-        string folder = _settings.MusicFolderOrDefault;
+        // Folder checks run off the window's thread: an offline network folder can take seconds to answer (2026-12-09)
+        string folder = _settings.MusicFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
+        bool found = false;
         List<string> files;
         try
         {
-            files = await Task.Run(() =>
+            (folder, found, files) = await Task.Run(() =>
             {
-                if (!Directory.Exists(folder)) return new List<string>();
+                string music = _settings.MusicFolderOrDefault;
+                if (!Directory.Exists(music)) return (music, false, new List<string>());
                 var options = new EnumerationOptions
                 {
                     RecurseSubdirectories = true, MaxRecursionDepth = 6, IgnoreInaccessible = true,
                     AttributesToSkip = System.IO.FileAttributes.Hidden | System.IO.FileAttributes.System,
                 };
-                return Directory.EnumerateFiles(folder, "*", options).Where(MediaFolder.IsAudio).Take(MaxSongs)
-                    .OrderBy(f => System.IO.Path.GetFileNameWithoutExtension(f), StringComparer.CurrentCultureIgnoreCase).ToList();
+                return (music, true, Directory.EnumerateFiles(music, "*", options)
+                    .Where(f => MediaFolder.IsAudio(f) && !System.IO.Path.GetFileName(f).StartsWith('.')).Take(MaxSongs)
+                    .OrderBy(f => System.IO.Path.GetFileNameWithoutExtension(f), StringComparer.CurrentCultureIgnoreCase).ToList());
             });
         }
         catch (Exception ex) { App.Log("music", ex); files = new(); }
@@ -83,9 +87,9 @@ public sealed partial class MainWindow
         BuildMusicFolderCards();
         ApplyMusicFolderFilter();
         MusicCount.Text = files.Count == 0 ? "" : (files.Count >= MaxSongs ? "First " + files.Count : files.Count.ToString()) + (files.Count == 1 ? " song in " : " songs in ") + folder;
-        MusicEmpty.Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowEmpty(MusicEmpty, files.Count == 0);
         MusicScroll.Visibility = files.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        MusicEmptyText.Text = Directory.Exists(folder)
+        MusicEmptyText.Text = found
             ? "Your music library doesn't contain any music content. Add the folder your songs are in."
             : "The music folder is not there. Add the folder your songs are in.";
     }
@@ -238,7 +242,7 @@ public sealed partial class MainWindow
         play.Click += (_, _) => OpenFile(song.Path, poster: song.Cover);
         var reveal = new MenuFlyoutItem { Text = "Show in File Explorer", Icon = new FontIcon { Glyph = "" } };
         reveal.Click += (_, _) => System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + song.Path + "\"");
-        menu.Items.Add(play); menu.Items.Add(reveal);
+        menu.Items.Add(play); menu.Items.Add(reveal); menu.Items.Add(PropertiesItem(() => song.Path));
         button.ContextFlyout = menu;
         return button;
     }

@@ -39,10 +39,13 @@ public static class FileSwap
 
         if (permanent)
         {
-            if (File.Exists(targetPath) && !string.Equals(targetPath, originalPath, StringComparison.OrdinalIgnoreCase))
+            bool sameName = string.Equals(targetPath, originalPath, StringComparison.OrdinalIgnoreCase);
+            if (File.Exists(targetPath) && !sameName)
                 throw new IOException("A file with that name is already in this folder.");
-            File.Delete(originalPath);
-            File.Move(newFile, targetPath);
+            // The new file goes into place first, so a failed step never leaves neither file (2026-12-09).
+            // Same name: one replacing move. New name: move, then delete the original.
+            File.Move(newFile, targetPath, overwrite: sameName);
+            if (!sameName) File.Delete(originalPath);
             return new SwapResult(originalPath, targetPath, oldSize, newSize, SaveMode.ReplacePermanently);
         }
 
@@ -167,8 +170,15 @@ public static class FileSwap
             string from = Convert.ToString(item.ExtendedProperty("System.Recycle.DeletedFrom")) ?? "";
             string itemName = Convert.ToString(item.Name) ?? "";
             if (!string.Equals(from.TrimEnd('\\'), dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) continue;
-            if (!string.Equals(itemName, name, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(itemName, stem, StringComparison.OrdinalIgnoreCase)) continue;
+            // Explorer can show names without their extension, so "clip" may be clip.mp4 or clip.mov. The item's own
+            // file inside the Bin ($R....mp4) keeps the real extension: check it so Undo never restores the wrong one.
+            if (!string.Equals(itemName, name, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.Equals(itemName, stem, StringComparison.OrdinalIgnoreCase)) continue;
+                string inBin = "";
+                try { inBin = Convert.ToString(item.Path) ?? ""; } catch { }
+                if (!string.Equals(Path.GetExtension(inBin), Path.GetExtension(originalPath), StringComparison.OrdinalIgnoreCase)) continue;
+            }
             DateTime when = DateTime.MinValue;
             try { when = Convert.ToDateTime(item.ExtendedProperty("System.Recycle.DateDeleted")); } catch { }
             if (best == null || when >= bestTime) { best = item; bestTime = when; }

@@ -135,7 +135,7 @@ public sealed partial class MainWindow
     private void ShowUpdateCard(string status, string button, bool enabled, bool accent = false, int percent = -1)
     {
         if (_closing) return;
-        UpdateStatusText.Text = status;
+        SwapText(UpdateStatusText, status);
         UpdateCheckButton.Content = button;
         UpdateCheckButton.IsEnabled = enabled;
         UpdateCheckButton.Style = (Style)Application.Current.Resources[accent ? "AccentButtonStyle" : "DefaultButtonStyle"];
@@ -325,13 +325,65 @@ public sealed partial class MainWindow
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot, Title = "What's new", CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Close,
+            RequestedTheme = ElementTheme.Dark,
             Content = new ScrollViewer
             {
-                MaxHeight = 360,
-                Content = new TextBlock { Text = _settings.LatestUpdateNotes, TextWrapping = TextWrapping.Wrap },
+                MaxHeight = 380,
+                Padding = new Thickness(0, 0, 12, 0),
+                Content = BuildNotesView(_settings.LatestUpdateNotes),
             }
         };
         await ShowLitDialogAsync(dialog);
+    }
+
+    /// <summary>
+    /// The release notes as a readable list instead of raw Markdown (Thomas, 2026-12-09): a heading becomes a short
+    /// semibold line with space above it, each "- " line becomes a bullet with its text wrapped beside the dot, and
+    /// the Markdown marks (**, `, [text](link)) are taken out. Version headings read "Trimbox 0.3.9".
+    /// </summary>
+    internal static StackPanel BuildNotesView(string markdown)
+    {
+        var panel = new StackPanel { Spacing = 8, MinWidth = 380 };
+        var secondary = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        bool first = true;
+        foreach (var raw in (markdown ?? "").Replace("\r", "").Split('\n'))
+        {
+            string line = raw.Trim();
+            if (line.Length == 0) continue;
+            if (line.StartsWith('#'))
+            {
+                string heading = Plain(line.TrimStart('#').Trim());
+                if (heading.Equals("Changelog", StringComparison.OrdinalIgnoreCase) || heading.Equals("What's new", StringComparison.OrdinalIgnoreCase)) continue;
+                if (char.IsDigit(heading.FirstOrDefault())) heading = "Trimbox " + heading;
+                panel.Children.Add(new TextBlock
+                {
+                    Text = heading, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, first ? 0 : 12, 0, 0),
+                });
+            }
+            else if (line.StartsWith("- ") || line.StartsWith("* "))
+            {
+                var row = new Grid { ColumnSpacing = 10 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.Children.Add(new TextBlock { Text = "•", Foreground = secondary });
+                var text = new TextBlock { Text = Plain(line[2..]), TextWrapping = TextWrapping.Wrap, LineHeight = 20 };
+                Grid.SetColumn(text, 1);
+                row.Children.Add(text);
+                panel.Children.Add(row);
+            }
+            else panel.Children.Add(new TextBlock { Text = Plain(line), TextWrapping = TextWrapping.Wrap, LineHeight = 20, Foreground = secondary });
+            first = false;
+        }
+        if (panel.Children.Count == 0) panel.Children.Add(new TextBlock { Text = "No notes for this version.", Foreground = secondary });
+        return panel;
+
+        static string Plain(string s)
+        {
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"\[([^\]]+)\]\([^)]*\)", "$1");
+            return s.Replace("**", "").Replace("__", "").Replace("`", "").Trim();
+        }
     }
 
     private bool CanApplyUpdate() => !_saving && (!_editing || _plan == null || _plan.IsUnchanged);

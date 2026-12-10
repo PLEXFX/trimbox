@@ -34,6 +34,37 @@ public static class Telemetry
     /// <summary>Turns reporting on or off for this run. Called at startup from settings and when the switch changes.</summary>
     public static void Apply(bool enabled)
     {
+        lock (Gate)
+        {
+            _request++;
+            ApplyLocked(enabled);
+        }
+    }
+
+    // Older startup work must not override a newer privacy choice.
+    public static void ApplyInBackground(bool enabled)
+    {
+        if (!enabled) { Apply(false); return; }
+        int request;
+        lock (Gate) request = ++_request;
+        Task.Run(() =>
+        {
+            try
+            {
+                lock (Gate)
+                {
+                    if (request == _request) ApplyLocked(true);
+                }
+            }
+            catch (Exception ex) { App.Event("telemetry.failed", ex.GetType().Name); }
+        });
+    }
+
+    private static readonly object Gate = new();
+    private static int _request;
+
+    private static void ApplyLocked(bool enabled)
+    {
         if (Environment.GetEnvironmentVariable("SCREENBOXTRIM_HOME") != null && !SentryTest) enabled = false; // never from tests
         _on = enabled && Available;
         _version ??= typeof(Telemetry).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion?.Split('+')[0] ?? "unknown";
