@@ -10,7 +10,7 @@ namespace ScreenboxTrim;
 // The flash: the opening picture (the card's thumbnail) used to fade out when the player said "playing", but the
 // player says that before it has drawn anything, so for a moment the black video area showed. Now the picture, or a
 // black cover when there is no picture, stays until the player reports its first picture, then fades (200 ms) to the
-// live video. With no thumbnail to show (File Explorer, Open file, a link) the player waits up to 450 ms for that first
+// live video. With no thumbnail to show (Open file or a link from the app) the player waits up to 450 ms for that first
 // picture before it opens, so it zooms up with the real video in it instead of an empty black box.
 //
 // The stutter: folder scans, the clip's details, preview frames and the Home cards all started while the open motion

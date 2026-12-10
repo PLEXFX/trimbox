@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1-beta1 (2026-12-09)
+
+- Double-clicking a video in File Explorer opens the player directly without flashing the Home menu.
+
 ## 0.4.0-beta1 (2026-12-09)
 
 - Videos open with a smoother transition, and Home shows recent videos sooner.

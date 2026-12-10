@@ -131,12 +131,36 @@ public sealed partial class MainWindow : Window
             LoadRecent();
             LoadMusic();
         }
-        else _startupLibraryDeferred = true;
+        else
+        {
+            _startupLibraryDeferred = true;
+            // First paint is the player cover, not the library, on a direct file launch.
+            Shell.Visibility = Visibility.Collapsed;
+            VideoHost.Opacity = 1;
+            PictureCover.Visibility = Visibility.Visible;
+        }
+        App.Event("startup.surface", $"shell={Shell.Visibility}; cover={PictureCover.Visibility}");
         UpdateRepeatButtons();
         if (!string.IsNullOrEmpty(startupFile))
         {
             RoutedEventHandler onLoaded = null;
-            onLoaded = (_, _) => { Root.Loaded -= onLoaded; OpenFile(startupFile); };
+            onLoaded = (_, _) =>
+            {
+                Root.Loaded -= onLoaded;
+                // The file may have disappeared between the launch check and first layout.
+                if (!IsUrl(startupFile) && !File.Exists(startupFile))
+                {
+                    _startupLibraryDeferred = false;
+                    PictureCover.Visibility = Visibility.Collapsed;
+                    VideoHost.Opacity = 0;
+                    Shell.Visibility = Visibility.Visible;
+                    LoadRecent();
+                    LoadMusic();
+                    ShowToast("That file is not there.");
+                    return;
+                }
+                OpenFile(startupFile, directLaunch: true);
+            };
             Root.Loaded += onLoaded;
         }
         // Videos double-clicked while Trimbox is open come here instead of starting a second app (SingleInstance.cs)
@@ -154,6 +178,10 @@ public sealed partial class MainWindow : Window
     {
         if (_closing) return;
         App.Event("instance.handoff", string.IsNullOrEmpty(file) ? "no file" : file);
+        // For a normal handoff, switch to the player before restoring/activating the window.
+        // A save or unsaved trim still needs to show or prompt in the existing window first.
+        bool openedBeforeActivation = !string.IsNullOrEmpty(file) && !_saving && (!_editing || _plan == null || _plan.IsUnchanged);
+        if (openedBeforeActivation) OpenFile(file, directLaunch: true);
         try
         {
             if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter) presenter.Restore();
@@ -161,9 +189,9 @@ public sealed partial class MainWindow : Window
             SetForegroundWindow(WindowNative.GetWindowHandle(this));
         }
         catch (Exception ex) { App.Log("bring to front", ex); }
-        if (string.IsNullOrEmpty(file)) return;
+        if (string.IsNullOrEmpty(file) || openedBeforeActivation) return;
         if (_saving) { ShowToast("Finish or cancel the save first, then open the video again.", seconds: 6); return; }
-        OpenFile(file);
+        OpenFile(file, directLaunch: true);
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -410,7 +438,7 @@ public sealed partial class MainWindow : Window
     // ---------- opening ----------
 
     /// <param name="showPlayer">False keeps the bottom player when it is showing (next video, previous and next buttons on the bar).</param>
-    public async void OpenFile(string path, long startMs = 0, bool autoplay = true, Microsoft.UI.Xaml.Media.ImageSource poster = null, bool showPlayer = true)
+    public async void OpenFile(string path, long startMs = 0, bool autoplay = true, Microsoft.UI.Xaml.Media.ImageSource poster = null, bool showPlayer = true, bool directLaunch = false)
     {
         if (_closing || _saving) return;
         bool url = IsUrl(path);
@@ -478,6 +506,11 @@ public sealed partial class MainWindow : Window
 
         // Opening from a page slides the page away to reveal the player, as in Screenbox
         if (stayMini) UpdateMiniBar();
+        else if (directLaunch)
+        {
+            ExpandToPlayer(animate: false);
+            App.Event("open.direct_player", $"shell={Shell.Visibility}; cover={PictureCover.Visibility}");
+        }
         else if (ShouldWaitForPicture(poster)) BeginExpandWait(generation);
         else ExpandToPlayer(animate: true);
         if (resumed) ShowOsd("Resumed at " + MediaFolder.FormatTime(startMs / 1000.0));
