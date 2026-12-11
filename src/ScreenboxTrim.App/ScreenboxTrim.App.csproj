@@ -21,7 +21,7 @@
     <!-- Published builds ship pre-compiled code, so Windows does not compile it on every start.
          Measured 2026-12-09: window ready 327 -> 233 ms, first picture 712 -> 514 ms, about 47 MB larger. -->
     <PublishReadyToRun>true</PublishReadyToRun>
-    <Version>0.4.3-beta1</Version>
+    <Version>0.4.4-beta1</Version>
     <Product>Trimbox</Product>
     <AssemblyTitle>Trimbox</AssemblyTitle>
     <Description>Trimbox video player</Description>

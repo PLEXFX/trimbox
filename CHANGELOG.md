@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.4-beta1 (2026-12-11)
+
+- Updated the bundled FFmpeg and FFprobe to 9.1 for safer video handling, including a fix for a crash caused by malformed MP4 files (CVE-2026-107678).
+
 ## 0.4.3-beta1 (2026-12-09)
 
 - A smoother, more noticeable video fade when opening from File Explorer. Playback still begins as soon as the picture is ready.
