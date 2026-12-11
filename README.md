@@ -1,46 +1,42 @@
 # Trimbox
 
-**Play, trim, and compress video on Windows 11.** Open a clip, cut out the parts you don't want, and save a smaller copy without switching apps. Free, open source, and no account required.
+**Play, trim, and compress video on Windows 11.** Start with a clip, cut out what you don’t want, and save a copy without switching apps. Free and open source. No account needed.
 
-**[Download Trimbox for Windows (x64)](https://github.com/PLEXFX/trimbox/releases/download/v0.4.3-beta1/Trimbox-Setup.exe)** · [Release notes and checksum](https://github.com/PLEXFX/trimbox/releases/tag/v0.4.3-beta1)
+[**Download Trimbox 0.4.3 Beta 1 for Windows (x64)**](https://github.com/PLEXFX/trimbox/releases/download/v0.4.3-beta1/Trimbox-Setup.exe) · [Release notes and downloads](https://github.com/PLEXFX/trimbox/releases/tag/v0.4.3-beta1)
 
-![Illustration of the Trimbox player showing a coastal-road clip, seek bar, and playback controls](docs/media/trimbox-playback.png)
+## Open a clip
 
-*Illustrated previews use synthetic footage. They are not screenshots.*
+Open a video with Trimbox from File Explorer and it goes straight to the player. Open Trimbox on its own to browse from Home. This beta makes the fade into playback smoother.
 
-## Cut out a section
+![Animated illustration: a double-click in File Explorer opens Coastal road.mp4 straight into the Trimbox player, and playback begins.](docs/media/trimbox-playback.gif)
 
-Open a video and press **E** to enter Trim. Move the playhead to each end of the section and choose **Cut here**. Select the middle section, choose **Remove**, then choose **Save cut**. You can remove more than one section and save the kept parts without re-encoding. Lossless cuts snap to keyframes.
+## Cut out the middle
 
-![Illustrated Trim timeline with the middle of three sections marked Removed and a Save cut button](docs/media/trimbox-trim.png)
+Press **E** to enter Trim. Move to the start and end of the section you want out and click **Cut here** at each point. Select that section, click **Remove**, then click **Save cut**.
 
-### See the cut in action
+![Animated illustration: two cut points bracket the middle section. Trimbox marks it Removed and saves the kept sections as a copy.](docs/media/trimbox-trim.gif)
 
-![Animated illustration showing two cuts, marking the middle section for removal, and the Save cut control](docs/media/trimbox-trim.gif)
+**Save cut** keeps the original by default and joins the kept sections without re-encoding. Cuts snap to keyframes. To compress just the kept footage, choose **Save cut and compress** from the menu next to **Save cut**.
 
-## Make a smaller copy
+## Make a smaller copy for sharing
 
-Open **Compress** and choose **Quality** to adjust the HEVC output and see an estimate. For sharing, choose **Social**, then **Save copy**. The preset targets a file under 20 MB at 30 FPS when the clip can fit. It leaves the original alone.
+In **Compress**, choose **Quality** to adjust the HEVC output and see an estimate. For sharing, choose **Social**, then **Save copy**. Social targets a file under **20 MB at 30 FPS** when the clip can fit. It leaves the original alone.
 
-Use **Save cut and compress** from the menu next to **Save cut** to compress only the sections you kept.
+![Animated illustration: the Compress video panel switches from Quality to Social, shows its 20 MB target, and confirms a saved copy.](docs/media/trimbox-social.gif)
 
-![Illustrated Compress panel with Social selected, an under-20 MB target, and Save copy](docs/media/trimbox-social.png)
+*The three demos are animated illustrations of Trimbox made with synthetic footage. The file sizes are examples.*
 
-### See Social compression in action
+## More in Trimbox
 
-![Animated illustration switching from Quality to Social, choosing Save copy, and seeing a copy confirmation](docs/media/trimbox-social.gif)
-
-## Also in Trimbox
-
-- A video and music player with subtitles, audio tracks, playback speed, chapter markers, and a mini player.
-- Folder browsing and library search with **Ctrl+F**.
-- Save video or audio from a link with **Open > From a link**.
+- Play video and music with subtitles, audio tracks, chapters, speed controls, and a mini player.
+- Browse folders and search your library with **Ctrl+F**.
+- Save video or audio from a URL with **Open > From a link**.
 
 ## Install and update
 
-Download **Trimbox-Setup.exe** and open **Trimbox** from Start once it finishes. The app installs for your Windows account. The beta installer is unsigned, so check the download against the SHA-256 in the release notes if Windows warns you.
+Run **Trimbox-Setup.exe**, then open Trimbox from Start. The beta installer is unsigned. Download it from the GitHub release above and check the SHA-256 if Windows warns you.
 
-Go to **Settings > Updates** to check for new versions. When an update is verified and ready, choose **Restart to update**. Trimbox won't restart over an unfinished edit or an active save.
+Already installed? Open **Settings > Updates > Check for updates**. When an update is ready, choose **Restart to update**. Trimbox won’t restart over an unfinished edit or an active save.
 
 ## Privacy and support
 
@@ -49,10 +45,8 @@ Local playback and editing work offline. Crash reporting is off unless you turn 
 ## Build from source
 
 1. Install the [.NET 10 SDK](https://dotnet.microsoft.com/download).
-2. Put `ffmpeg.exe` and `ffprobe.exe` in `tools` (for example, from [Gyan's Windows builds](https://www.gyan.dev/ffmpeg/builds/)). For link downloads, add `yt-dlp.exe` from the [yt-dlp releases](https://github.com/yt-dlp/yt-dlp/releases). These tools aren't checked in.
-3. Run `Build.bat` for a Windows x64 build, or `BuildInstaller.ps1` to package it with [Velopack](https://velopack.io).
-4. Run `dotnet run --project tests/EngineCheck -c Release -- logic` for the trim-model checks.
+2. Put matching `ffmpeg.exe` and `ffprobe.exe` files in the `tools` folder. See [Gyan’s Windows builds](https://www.gyan.dev/ffmpeg/builds/). For link downloads, add `yt-dlp.exe` from [yt-dlp releases](https://github.com/yt-dlp/yt-dlp/releases). The binaries aren’t checked into this repository.
+3. Run `Build.bat` for a Windows x64 build or `BuildInstaller.ps1` to package it with [Velopack](https://velopack.io).
+4. Run `dotnet run --project tests/EngineCheck -c Release -- logic` for trim-model checks.
 
-## License and credits
-
-Trimbox is [GPL-3.0](LICENSE) and based on [Screenbox](https://github.com/huynhsontung/Screenbox) by huynhsontung. See [Third-party notices](THIRD-PARTY-NOTICES.md) for dependencies and licenses.
+Trimbox is [GPL-3.0](LICENSE) and is based on [Screenbox](https://github.com/huynhsontung/Screenbox) by huynhsontung. See [third-party notices](THIRD-PARTY-NOTICES.md) for dependencies and licenses.
