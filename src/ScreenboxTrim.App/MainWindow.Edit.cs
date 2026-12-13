@@ -194,6 +194,7 @@ public sealed partial class MainWindow
     private Task<IReadOnlyList<double>> _keyTask;
     private string _keyTaskPath;
     private CancellationTokenSource _keyPreloadCts;
+    private TaskCompletionSource _keyPreloadNow;
 
     /// <summary>The open video's keyframes once found (used for Trim and for smooth scrubbing), otherwise null.</summary>
     private IReadOnlyList<double> FileKeyframes =>
@@ -203,15 +204,22 @@ public sealed partial class MainWindow
     private void PreloadKeyframes(string path, int delayMs = 600)
     {
         if (_tools == null || MediaFolder.IsAudio(path)) return;
-        if (_keyTask != null && string.Equals(_keyTaskPath, path, StringComparison.OrdinalIgnoreCase) && !_keyTask.IsFaulted && !_keyTask.IsCanceled) return;
+        if (_keyTask != null && string.Equals(_keyTaskPath, path, StringComparison.OrdinalIgnoreCase) && !_keyTask.IsFaulted && !_keyTask.IsCanceled)
+        {
+            // Trim needs the same scan now. Wake its delay without restarting a probe already in flight.
+            if (delayMs == 0) _keyPreloadNow.TrySetResult();
+            return;
+        }
         _keyPreloadCts?.Cancel();
         var cts = _keyPreloadCts = new CancellationTokenSource();
+        var startNow = _keyPreloadNow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var tools = _tools;
         _keyTaskPath = path;
         _keyTask = Task.Run(async () =>
         {
             var watch = Stopwatch.StartNew();
-            if (delayMs > 0) await Task.Delay(delayMs, cts.Token);
+            if (delayMs > 0) await Task.WhenAny(Task.Delay(delayMs, cts.Token), startNow.Task);
+            cts.Token.ThrowIfCancellationRequested();
             var keys = await tools.KeyframesAsync(path, cts.Token);
             App.Event("keyframes.complete", $"elapsedMs={watch.ElapsedMilliseconds}; count={keys.Count}");
             return keys;

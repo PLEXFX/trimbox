@@ -88,6 +88,8 @@ public sealed class Settings
     /// <summary>Crash reports (Telemetry.cs). Null = not asked yet, so it stays off.</summary>
     public bool? ShareReports { get; set; }
     public int UpdateMode { get; set; } = 2;
+    public DateTimeOffset NextUpdateCheckUtc { get; set; }
+    public DateTimeOffset UpdateLimitedUntilUtc { get; set; }
     public string LatestUpdateNotes { get; set; }
     public string PendingUpdateNoticeVersion { get; set; }
     public string VerifiedUpdateSha256 { get; set; }

@@ -2,11 +2,11 @@
 
 **Play, trim, and compress video on Windows 11.** Start with a clip, cut out what you don’t want, and save a copy without switching apps. Free and open source. No account needed.
 
-[**Download Trimbox 0.4.3 Beta 1 for Windows (x64)**](https://github.com/PLEXFX/trimbox/releases/download/v0.4.3-beta1/Trimbox-Setup.exe) · [Release notes and downloads](https://github.com/PLEXFX/trimbox/releases/tag/v0.4.3-beta1)
+[**Download Trimbox 0.4.5 Beta 1 for Windows (x64)**](https://github.com/PLEXFX/trimbox/releases/download/v0.4.5-beta1/Trimbox-Setup.exe) · [Release notes and downloads](https://github.com/PLEXFX/trimbox/releases/tag/v0.4.5-beta1)
 
 ## Open a clip
 
-Open a video with Trimbox from File Explorer and it goes straight to the player. Open Trimbox on its own to browse from Home. This beta makes the fade into playback smoother.
+Open a video with Trimbox from File Explorer and it goes straight to the player. Open Trimbox on its own to browse from Home. Pressing E right after a video opens gets you into Trim sooner.
 
 ![Animated illustration: a double-click in File Explorer opens Coastal road.mp4 straight into the Trimbox player, and playback begins.](docs/media/trimbox-playback.gif)
 

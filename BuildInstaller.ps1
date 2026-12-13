@@ -8,11 +8,15 @@ $project = 'src/ScreenboxTrim.App/ScreenboxTrim.App.csproj'
 if (!$Version) { $Version = $settings.Project.PropertyGroup.Version }
 if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw 'Invalid package version.' }
 $toolVersion = ($settings.Project.ItemGroup.PackageReference | Where-Object Include -eq 'Velopack').Version
+# This tool installs before publish. Verify the pinned version and feed before invoking it.
+if ($toolVersion -ne '1.2.161') { throw 'Unreviewed vpk tool version. See docs/Dependencies.md.' }
+dotnet msbuild $project -nologo -t:CheckTrimboxPackages -p:Configuration=Release -p:Platform=x64
+if ($LASTEXITCODE -ne 0) { throw 'Trimbox dependency check failed.' }
 $tools = "publish/installer-tools/$toolVersion"
 $vpk = Join-Path $tools 'vpk.exe'
 
 if (!(Test-Path -LiteralPath $vpk)) {
-    dotnet tool install vpk --tool-path $tools --version $toolVersion
+    dotnet tool install vpk --tool-path $tools --version $toolVersion --configfile "$PSScriptRoot/NuGet.Config"
     if ($LASTEXITCODE -ne 0) { throw 'Velopack tool installation failed.' }
 }
 

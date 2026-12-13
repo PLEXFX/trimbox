@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.5-beta1 (2026-12-13)
+
+- Trim opens sooner when you press E right after loading a video. Cut points still snap to the same keyframes.
+- If automatic updates are on, Trimbox checks each time you open it and periodically while it stays open. If GitHub pauses update checks, Trimbox shows when you can try again.
+- The updater gives clearer messages for connection and download problems. If a cached download fails verification, Trimbox discards it so you can try a fresh download.
+
 ## 0.4.4-beta1 (2026-12-11)
 
 - Updated the bundled FFmpeg and FFprobe to 9.1 for safer video handling, including a fix for a crash caused by malformed MP4 files (CVE-2026-107678).

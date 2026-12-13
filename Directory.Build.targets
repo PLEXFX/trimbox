@@ -2,4 +2,29 @@
   <!-- The Sentry package writes the project's full folder (with the Windows user name) into the app as
        "Sentry.ProjectDirectory". Trimbox does not need it, so this empty target replaces Sentry's. -->
   <Target Name="WriteSentryAttributes" />
+
+  <!-- Evaluate actual references, not csproj text. An empty allowlist is intentional
+       for Engine, EngineCheck and new projects. No package resolution is needed. -->
+  <Target Name="CheckTrimboxPackages" BeforeTargets="CollectPackageReferences;PrepareForBuild">
+    <Error Condition="'$(RestoreSources)' != 'https://api.nuget.org/v3/index.json' Or '$(RestoreAdditionalProjectSources)' != ''"
+           Text="Trimbox allows only the reviewed nuget.org source." />
+    <Error Condition="!Exists('$(MSBuildThisFileDirectory)NuGet.Config')"
+           Text="Trimbox requires its repository NuGet.Config." />
+    <XmlPeek XmlInputPath="$(MSBuildThisFileDirectory)NuGet.Config" Query="/configuration/packageSources/add/@value">
+      <Output TaskParameter="Result" ItemName="_TrimboxFeed" />
+    </XmlPeek>
+    <Error Condition="'@(_TrimboxFeed)' != 'https://api.nuget.org/v3/index.json'"
+           Text="Unreviewed Trimbox feed in NuGet.Config." />
+    <Error Condition="'$(RestoreLockedMode)' == 'true' And !Exists('$(MSBuildProjectDirectory)/packages.lock.json')"
+           Text="Missing Trimbox packages.lock.json. See docs/Dependencies.md before changing packages." />
+    <ItemGroup>
+      <_Reviewed Include="Microsoft.WindowsAppSDK@1.8.260921001;Sentry@7.1.0;LibVLCSharp.WinUI@3.10.2;VideoLAN.LibVLC.Windows@3.0.24"
+                 Condition="'$(MSBuildProjectName)' == 'ScreenboxTrim.App'" />
+      <_Reviewed Include="Velopack@1.2.161"
+                 Condition="'$(MSBuildProjectName)' == 'ScreenboxTrim.App' Or '$(MSBuildProjectName)' == 'UpdateCheck'" />
+      <_Unreviewed Include="@(PackageReference->'%(Identity)@%(Version)')" Exclude="@(_Reviewed)" />
+    </ItemGroup>
+    <Error Condition="'@(_Unreviewed)' != ''"
+           Text="Unreviewed Trimbox package(s): @(_Unreviewed, ', '). See docs/Dependencies.md." />
+  </Target>
 </Project>
