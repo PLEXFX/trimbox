@@ -15,8 +15,9 @@ public sealed partial class MainWindow
             await Task.Delay(500);
             OpenCompress();
             await Task.Delay(350);
-            if (CompressPanel.Opacity != 1 || CompressPanel.Translation.Y != 0)
-                throw new InvalidOperationException("Compress entrance did not settle.");
+            if (CompressFlyout.AreOpenCloseAnimationsEnabled != new Microsoft.UI.Xaml.Controls.MenuFlyout().AreOpenCloseAnimationsEnabled
+                || CompressPanel.OpacityTransition != null || CompressPanel.TranslationTransition != null)
+                throw new InvalidOperationException("Compress must use the menu's native popup animation.");
             double qualityHeight = CompressModeViewport.ActualHeight;
             string originalSize = CompressNow.Text;
             CompressModePicker.SelectedIndex = 1;
@@ -34,8 +35,8 @@ public sealed partial class MainWindow
             CompressFlyout.Hide();
             await Task.Delay(200);
 
-            if (_compressOpen || CompressPanel.Opacity != 1 || CompressPanel.Translation.Y != 0)
-                throw new InvalidOperationException("Compress exit did not reset.");
+            if (_compressOpen || CompressButton.IsChecked == true)
+                throw new InvalidOperationException("Compress did not reset after dismissal.");
             OpenCompress();
             await Task.Delay(250);
             CompressModePicker.SelectedIndex = 0;

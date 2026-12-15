@@ -28,7 +28,7 @@ public sealed partial class Timeline : UserControl
     private const int MaxMarks = 4;
 
     private readonly Canvas _pieceLayer = new() { IsHitTestVisible = false };
-    // Section times and labels sit in their own layer, so they are never squashed while the strip grows
+    // Section labels sit in their own layer, so they are never squashed while the strip grows
     private readonly Canvas _labelLayer = new() { IsHitTestVisible = false };
     private Rectangle _normalTrack;
     private readonly Canvas _chapterTicks = new() { IsHitTestVisible = false, Opacity = 0.88 };
@@ -37,7 +37,6 @@ public sealed partial class Timeline : UserControl
     private readonly Canvas _canvas = new() { Background = new SolidColorBrush(Colors.Transparent) };
     private readonly Border _hoverBox = new() { Visibility = Visibility.Collapsed, CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 2, 6, 3), IsHitTestVisible = false };
     private readonly TextBlock _hoverText = new() { FontSize = 12 };
-    private readonly TextBlock _startTime = TimeLabel(), _endTime = TimeLabel();
     private readonly List<Border> _boxes = new();
     private readonly List<TextBlock> _labels = new();
     private readonly List<Grid> _labelHosts = new();
@@ -59,7 +58,6 @@ public sealed partial class Timeline : UserControl
     private readonly SolidColorBrush _removedEdge = new(Color.FromArgb(255, 44, 44, 44));
     private readonly SolidColorBrush _stripe = new(Color.FromArgb(255, 46, 46, 46));
     private readonly SolidColorBrush _track = new(Color.FromArgb(255, 62, 62, 62));
-    private readonly SolidColorBrush _muted = new(Color.FromArgb(255, 180, 180, 180));
     private readonly SolidColorBrush _removedText = new(Color.FromArgb(255, 140, 140, 140));
     // Over the picture strip: kept sections are a light veil (the selected one lighter still), removed ones nearly solid
     private readonly SolidColorBrush _keptOver = new(Color.FromArgb(0x70, 0, 0, 0));
@@ -248,7 +246,6 @@ public sealed partial class Timeline : UserControl
         _preview.RenderTransform = new TranslateTransform();
         AnimationsEnabled = true;
         Typography.SetNumeralAlignment(_hoverText, FontNumeralAlignment.Tabular);
-        _startTime.Foreground = _endTime.Foreground = _muted;
         foreach (var handle in new[] { _startHandle, _endHandle })
         {
             var bar = (Border)handle.Content;
@@ -265,7 +262,7 @@ public sealed partial class Timeline : UserControl
         Canvas.SetLeft(_playLine, -1); Canvas.SetTop(_playLine, LabelLane);
         Canvas.SetLeft(_playGrip, -GripWidth / 2); Canvas.SetTop(_playGrip, LabelLane + StripTop - GripHeight - 1);
         _playhead.Children.Add(_playLine); _playhead.Children.Add(_playGrip);
-        foreach (var element in new UIElement[] { _normalTrack, _played, _chapterTicks, _thumb, _pieceLayer, _labelLayer, _snapLayer, _notchTick, _startHandle, _endHandle, _playhead, _overview, _startTime, _endTime, _hoverBox, _preview }) _canvas.Children.Add(element);
+        foreach (var element in new UIElement[] { _normalTrack, _played, _chapterTicks, _thumb, _pieceLayer, _labelLayer, _snapLayer, _notchTick, _startHandle, _endHandle, _playhead, _overview, _hoverBox, _preview }) _canvas.Children.Add(element);
         Content = _canvas;
         IsTabStop = true;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
@@ -299,13 +296,6 @@ public sealed partial class Timeline : UserControl
         };
     }
 
-    private static TextBlock TimeLabel()
-    {
-        var text = new TextBlock { FontSize = 12, IsHitTestVisible = false };
-        Typography.SetNumeralAlignment(text, FontNumeralAlignment.Tabular);
-        return text;
-    }
-
     private static ControlTemplate _handleTemplate;
 
     /// <summary>A slim accent bar with a grip line, inside a wider invisible hit area. Focusable, so Left and Right move it.</summary>
@@ -323,7 +313,7 @@ public sealed partial class Timeline : UserControl
         var button = new Button { Template = _handleTemplate, Width = HandleWidth, Height = 36, MinWidth = 0, Padding = new Thickness(0), Content = bar, UseSystemFocusVisuals = true };
         button.IsEnabledChanged += (_, _) => bar.Opacity = button.IsEnabled ? 1 : 0.4;
         AutomationProperties.SetName(button, name);
-        ToolTipService.SetToolTip(button, name + " (Left / Right)");
+        AutomationProperties.SetHelpText(button, "Use the Left and Right arrow keys to move this handle.");
         return button;
     }
 
@@ -333,7 +323,18 @@ public sealed partial class Timeline : UserControl
     public bool IsEditing
     {
         get => _editing;
-        set { if (_editing == value) return; EndDrag(false); StopMotion(); _editing = value; ResetView(); Height = LabelLane + (value ? EditBar : NormalBar); Refresh(); DrawChapterTicks(); }
+        set
+        {
+            if (_editing == value) return;
+            EndDrag(false);
+            StopMotion();
+            _hoverBox.Visibility = Visibility.Collapsed;
+            _editing = value;
+            ResetView();
+            Height = LabelLane + (value ? EditBar : NormalBar);
+            Refresh();
+            DrawChapterTicks();
+        }
     }
     public CutPlan Plan
     {
@@ -529,7 +530,7 @@ public sealed partial class Timeline : UserControl
         }
         foreach (var element in new UIElement[] { _normalTrack, _played }) element.Visibility = edit && !_holdNormal ? Visibility.Collapsed : Visibility.Visible;
         _thumb.Visibility = edit ? Visibility.Collapsed : Visibility.Visible;
-        foreach (var element in new UIElement[] { _pieceLayer, _labelLayer, _snapLayer, _playhead, _startHandle, _endHandle, _startTime, _endTime, _overview }) element.Visibility = edit ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var element in new UIElement[] { _pieceLayer, _labelLayer, _snapLayer, _playhead, _startHandle, _endHandle, _overview }) element.Visibility = edit ? Visibility.Visible : Visibility.Collapsed;
         _normalTrack.Width = ThinWidth;
         // On the track line of whichever bar is showing, so the thin bar can cross-fade with the strip while Trim opens or closes
         Canvas.SetLeft(_normalTrack, ThinInset); Canvas.SetTop(_normalTrack, TrackCenter - 2);
@@ -596,12 +597,6 @@ public sealed partial class Timeline : UserControl
             Canvas.SetLeft(_startHandle, sx - HandleWidth / 2);
             Canvas.SetLeft(_endHandle, ex - HandleWidth / 2);
             Canvas.SetTop(_startHandle, LabelLane + 4); Canvas.SetTop(_endHandle, LabelLane + 4);
-            _startTime.Text = MediaFolder.FormatTime(selected.Start); _endTime.Text = MediaFolder.FormatTime(selected.End);
-            _startTime.Measure(new Size(200, 24)); _endTime.Measure(new Size(200, 24));
-            double left = Math.Clamp(ClampX(sx), 0, Math.Max(0, Width_ - _startTime.DesiredSize.Width));
-            double right = Math.Clamp(ClampX(ex) - _endTime.DesiredSize.Width, 0, Math.Max(0, Width_ - _endTime.DesiredSize.Width));
-            Canvas.SetLeft(_startTime, left); Canvas.SetLeft(_endTime, right);
-            _endTime.Visibility = right > left + _startTime.DesiredSize.Width + 8 ? Visibility.Visible : Visibility.Collapsed;
             PlaceOverview();
         }
         else { _frameIndex = -1; _hsShown = _heShown = double.NaN; }
@@ -1423,6 +1418,12 @@ public sealed partial class Timeline : UserControl
     {
         var log = new List<string>();
         if (!_editing || _plan == null || !_plan.HasKeyframes || _canvas.ActualWidth < 2) { log.Add("not ready"); return log; }
+        ShowHover(ClampX(XOf(_time)), _time, preview: false);
+        if (_hoverBox.Visibility != Visibility.Collapsed || ToolTipService.GetToolTip(this) != null
+            || ToolTipService.GetToolTip(_startHandle) != null || ToolTipService.GetToolTip(_endHandle) != null)
+            throw new InvalidOperationException("Trim showed a playhead or handle tooltip.");
+        HideHover();
+        log.Add("trim time and instruction labels hidden");
         bool wasSnap = SnapEnabled;
         var moved = DragMoved; var ended = DragEnded;
         DragMoved = null; DragEnded = null; // the video is left alone
@@ -1483,11 +1484,14 @@ public sealed partial class Timeline : UserControl
 
     private void ShowHover(double x, double seconds, bool preview = true, string chapter = null)
     {
-        _hoverText.Text = chapter ?? MediaFolder.FormatTime(seconds);
-        _hoverBox.Visibility = Visibility.Visible;
-        _hoverBox.Measure(new Size(Math.Min(272, Width_), 40));
-        Canvas.SetLeft(_hoverBox, Math.Clamp(x - _hoverBox.DesiredSize.Width / 2, 0, Math.Max(0, Width_ - _hoverBox.DesiredSize.Width)));
-        Canvas.SetTop(_hoverBox, 0);
+        if (!_editing)
+        {
+            _hoverText.Text = chapter ?? MediaFolder.FormatTime(seconds);
+            _hoverBox.Visibility = Visibility.Visible;
+            _hoverBox.Measure(new Size(Math.Min(272, Width_), 40));
+            Canvas.SetLeft(_hoverBox, Math.Clamp(x - _hoverBox.DesiredSize.Width / 2, 0, Math.Max(0, Width_ - _hoverBox.DesiredSize.Width)));
+            Canvas.SetTop(_hoverBox, 0);
+        }
         bool wasShown = _hoverShown;
         _hoverShown = true;
         if (preview) ShowPreview(x, seconds); else { _preview.Visibility = Visibility.Collapsed; _previewShown = false; }
@@ -1569,8 +1573,8 @@ public sealed partial class Timeline : UserControl
     }
 
     /// <summary>
-    /// The editing strip grows out of the thin play bar (held at its start pose from the first frame). The section times
-    /// and labels are not part of the growing shape: they stay hidden until the strip is nearly full size, then fade in.
+    /// The editing strip grows out of the thin play bar (held at its start pose from the first frame). The section
+    /// labels are not part of the growing shape: they stay hidden until the strip is nearly full size, then fade in.
     /// </summary>
     public Motion.Tween[] ExpandTweens(int ms, Motion.Curve curve = Motion.Curve.EaseOut)
     {
@@ -1583,8 +1587,6 @@ public sealed partial class Timeline : UserControl
             new(_endHandle, "Opacity", 0, 1, ms - 55, curve, 55),
             new(_playhead, "Opacity", 0, 1, ms - 55, curve, 55),
             new(_labelLayer, "Opacity", 0, 1, rest, DelayMs: delay),
-            new(_startTime, "Opacity", 0, 1, rest, DelayMs: delay),
-            new(_endTime, "Opacity", 0, 1, rest, DelayMs: delay),
         };
     }
 
@@ -1596,8 +1598,6 @@ public sealed partial class Timeline : UserControl
         Motion.Travel(_startHandle, "Opacity", 1, 0, ms - 45),
         Motion.Travel(_endHandle, "Opacity", 1, 0, ms - 45),
         Motion.Anim(_labelLayer, "Opacity", 1, 0, ms / 2),
-        Motion.Anim(_startTime, "Opacity", 1, 0, ms / 2),
-        Motion.Anim(_endTime, "Opacity", 1, 0, ms / 2),
         Motion.Travel(_playhead, "Opacity", 1, 0, ms - 45),
         Motion.Anim(_overview, "Opacity", _overview.Opacity, 0, ms / 2),
     };

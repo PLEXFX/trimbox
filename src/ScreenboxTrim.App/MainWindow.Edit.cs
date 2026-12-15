@@ -64,28 +64,10 @@ public sealed partial class MainWindow
             CompressButton.IsChecked = _compressOpen;
         };
         CompressFlyout.Opening += (_, _) => OnCompressOpening();
-        void RevealPanel()
-        {
-            CompressPanel.Opacity = 1;
-            CompressPanel.Translation = System.Numerics.Vector3.Zero;
-        }
-        CompressPanel.Loaded += (_, _) => RevealPanel();
-        CompressFlyout.Opened += (_, _) => { _menusOpen++; RevealPanel(); };
-        CompressFlyout.Closing += (_, _) =>
-        {
-            if (!Animate || _accessibility.HighContrast) return;
-            // The presenter owns light dismiss, focus and the acrylic surface. Let its
-            // native close run immediately while the contents settle toward the button.
-            CompressPanel.Translation = new System.Numerics.Vector3(0, 5, 0);
-            CompressPanel.Opacity = 0;
-        };
+        CompressFlyout.Opened += (_, _) => _menusOpen++;
         CompressFlyout.Closed += (_, _) =>
         {
             _compressOpen = false;
-            CompressPanel.OpacityTransition = null;
-            CompressPanel.TranslationTransition = null;
-            CompressPanel.Opacity = 1;
-            CompressPanel.Translation = System.Numerics.Vector3.Zero;
             ResetCompressModeMotion();
             _compressClosedAt = Stopwatch.GetTimestamp();
             CompressButton.IsChecked = false;
@@ -429,9 +411,6 @@ public sealed partial class MainWindow
             SetSummary(0, "");
         else
             SetSummary(2, $"Section {idx + 1} of {plan.PieceCount}   ·   Keeping {MediaFolder.FormatTime(plan.KeptDuration)} of {MediaFolder.FormatTime(plan.Duration)}");
-        ToolTipService.SetToolTip(SeekBar, _keysReady
-            ? $"Section {idx + 1}: {MediaFolder.FormatTime(pieces[idx].Start)} to {MediaFolder.FormatTime(pieces[idx].End)}. Drag the handles or split at the playhead."
-            : "Drag across the bar to pick a spot, or press C to cut at the playhead.");
     }
 
     /// <summary>
@@ -565,13 +544,6 @@ public sealed partial class MainWindow
     private void OnCompressOpening()
     {
         _compressOpen = true;
-        if (Animate && !_accessibility.HighContrast)
-        {
-            CompressPanel.Opacity = 0;
-            CompressPanel.Translation = new System.Numerics.Vector3(0, 6, 0);
-            CompressPanel.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(120) };
-            CompressPanel.TranslationTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(145) };
-        }
         _compressCut = CutPending;
         CompressButton.IsChecked = true;
         CompressStart.IsEnabled = !_compressCut || _keysReady;
@@ -736,10 +708,8 @@ public sealed partial class MainWindow
         EstimateSaved.Text = saved > 0.01 ? $"{saved:P0} smaller" : "Not smaller";
         string how = _hardware ? "HEVC on your graphics card." : "HEVC on the processor, which is slower.";
         // With a cut, the size is for the kept parts only, compared with the whole file as it is now
-        string from = _compressCut
-            ? $"Keeps {MediaFolder.FormatTime(KeptSeconds())} of {MediaFolder.FormatTime(_info.Duration)}, from {MediaFolder.FormatSize(source)}."
-            : $"From {MediaFolder.FormatSize(source)}.";
-        EstimateSub.Text = saved > 0.01 ? $"{from} {how}" : $"{from} This setting would not make the file smaller. {how}";
+        string from = $"Keeps {MediaFolder.FormatTime(KeptSeconds())} of {MediaFolder.FormatTime(_info.Duration)}.";
+        EstimateSub.Text = _compressCut ? $"{from} {how}" : how;
         EstimateRing.IsActive = !estimator.Complete;
         SetEstimateBar(bytes.Value / (double)source, animate);
     }

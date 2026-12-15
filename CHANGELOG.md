@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.7-beta1 (2026-12-14)
+
+- Trim hides the instruction tooltip and floating timestamps around the playhead and handles. Frame previews are still available.
+- Compress opens and closes like the three-dot menu, with a tighter layout and a divider above the size estimate.
+
 ## 0.4.6-beta1 (2026-12-14)
 
 - File Explorer playback shows the first picture sooner by deferring Home setup and shortening the opening fade.

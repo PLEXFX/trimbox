@@ -892,7 +892,7 @@
                                         <Setter Property="RequestedTheme" Value="Dark" />
                                     </Style>
                                 </Flyout.FlyoutPresenterStyle>
-                                <StackPanel x:Name="CompressPanel" Width="340" Padding="14" Spacing="12" RequestedTheme="Dark">
+                                <StackPanel x:Name="CompressPanel" Width="320" Padding="12" Spacing="10">
                                     <StackPanel Spacing="5">
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
@@ -912,7 +912,7 @@
                                     </RadioButtons>
                                     </StackPanel>
                                     <Border x:Name="CompressModeViewport">
-                                        <StackPanel x:Name="CompressModeContent" Spacing="12">
+                                        <StackPanel x:Name="CompressModeContent" Spacing="10">
                                     <StackPanel x:Name="CompressQualityControls" Spacing="0">
                                         <Slider x:Name="QualitySlider" AutomationProperties.Name="Compression quality" Minimum="1" Maximum="100" Value="50"
                                                 ThumbToolTipValueConverter="{x:Null}" IsThumbToolTipEnabled="False" />
@@ -923,19 +923,20 @@
                                         </Grid>
                                     </StackPanel>
                                     <!-- The estimate: new size, how much smaller, and a bar against the current size -->
-                                    <Grid x:Name="CompressEstimatePanel" Background="#1FFFFFFF" CornerRadius="6" Padding="14,12" RowSpacing="10">
+                                    <Grid x:Name="CompressEstimatePanel" BorderBrush="{ThemeResource MenuFlyoutSeparatorBackground}"
+                                          BorderThickness="0,1,0,0" Padding="0,10,0,0" RowSpacing="6">
                                         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                                         <Grid x:Name="EstimateNumbers" ColumnSpacing="8">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                            <TextBlock x:Name="EstimateMain" Text="Working out the size" Style="{StaticResource SubtitleTextBlockStyle}" FontSize="18" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock x:Name="EstimateMain" Text="Working out the size" Style="{StaticResource BodyStrongTextBlockStyle}" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis" />
                                             <!-- The spinner and the "% smaller" text have fixed places, so nothing shifts when they change -->
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                                 <ProgressRing x:Name="EstimateRing" Width="16" Height="16" IsActive="False" />
                                                 <TextBlock x:Name="EstimateSaved" Width="76" TextAlignment="Right" Typography.NumeralAlignment="Tabular" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                             </StackPanel>
                                         </Grid>
-                                        <Grid x:Name="EstimateBarTrack" Grid.Row="1" Height="6" CornerRadius="3" Background="#33FFFFFF">
-                                            <Rectangle x:Name="EstimateBar" HorizontalAlignment="Stretch" RadiusX="3" RadiusY="3" Fill="#C8C8C8" />
+                                        <Grid x:Name="EstimateBarTrack" Grid.Row="1" Height="4" CornerRadius="2" Background="{ThemeResource ControlStrongFillColorDisabledBrush}">
+                                            <Rectangle x:Name="EstimateBar" HorizontalAlignment="Stretch" RadiusX="2" RadiusY="2" Fill="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </Grid>
                                         <!-- Two lines are always reserved, so the panel never changes height when the text arrives -->
                                         <TextBlock x:Name="EstimateSub" Grid.Row="2" MinHeight="32" MaxLines="2" TextTrimming="CharacterEllipsis" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
