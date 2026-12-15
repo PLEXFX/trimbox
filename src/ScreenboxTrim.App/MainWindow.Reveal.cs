@@ -115,7 +115,11 @@ public sealed partial class MainWindow
         {
             try
             {
-                if (FindDialogSurface(sender) is not Border surface) return;
+                // A modal ContentDialog can host the template in a separate popup tree.
+                var surface = FindDialogSurface(sender) ?? VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot)
+                    .Select(popup => popup.Child is { } child ? FindDialogSurface(child) : null)
+                    .FirstOrDefault(border => border != null);
+                if (surface == null) return;
                 edge = new RevealEdge(surface, (float)surface.CornerRadius.TopLeft, 70f, 0xA8);
                 surface.AddHandler(UIElement.PointerMovedEvent, move, true);
                 surface.AddHandler(UIElement.PointerExitedEvent, exit, true);
@@ -142,6 +146,9 @@ public sealed partial class MainWindow
     private static Border FindDialogSurface(DependencyObject root)
     {
         if (root is Border b && b.Name == "BackgroundElement") return b;
+        // The template namescope still owns the border when LayoutRoot moves to a popup.
+        if (root is FrameworkElement element && element.FindName("BackgroundElement") is Border surface)
+            return surface;
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
             if (FindDialogSurface(VisualTreeHelper.GetChild(root, i)) is Border found) return found;
         return null;

@@ -24,12 +24,15 @@ public sealed partial class MainWindow
     private DispatcherQueueTimer _coverTimer, _ringTimer, _expandWaitTimer, _coverHideTimer, _posterHideTimer;
     private int _expandWaitGeneration = -1;
     private TaskCompletionSource _openMotionDone;
+    private TaskCompletionSource _directReveal;
     private int _coverFadeMs = CoverFadeMs;
-    private const int CoverFadeMs = 200, DirectCoverFadeMs = 140, ExpandWaitMs = 450, RingDelayMs = 350;
+    private const int CoverFadeMs = 200, DirectCoverFadeMs = 80, ExpandWaitMs = 450, RingDelayMs = 350;
 
     /// <summary>OpenFile: the thumbnail (or a black cover) goes over the video area until the first picture is drawn.</summary>
     private void ShowOpeningCover(ImageSource poster, bool audio, bool directLaunch)
     {
+        _directReveal = directLaunch && !audio && poster == null
+            ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
         _coverFadeMs = directLaunch && poster == null ? DirectCoverFadeMs : CoverFadeMs;
         ++_coverToken;
         if (audio)
@@ -95,6 +98,7 @@ public sealed partial class MainWindow
     {
         _coverTimer?.Stop();
         Volatile.Write(ref _coverWaiting, 0);
+        _directReveal?.TrySetResult();
         App.Event("open.reveal", $"poster={Poster.Visibility}; cover={PictureCover.Visibility}; sinceOpenMs={_openWatch?.ElapsedMilliseconds}; fadeMs={(Animate ? _coverFadeMs : 0)}");
         FadeOutPoster();
         if (PictureCover.Visibility != Visibility.Visible) return;
@@ -236,6 +240,13 @@ public sealed partial class MainWindow
     /// <summary>Waits until the open motion has finished (at most 900 ms), plus a moment for the last frames.</summary>
     private async Task WaitForOpenMotionAsync(CancellationToken ct)
     {
+        // Direct opens skip the page animation. Keep metadata and folder work off
+        // the two frames between VLC reporting a picture and the cover coming off.
+        if (_directReveal is { } reveal && Volatile.Read(ref _coverWaiting) == 0 && !reveal.Task.IsCompleted)
+        {
+            try { await reveal.Task.WaitAsync(TimeSpan.FromMilliseconds(150), ct); }
+            catch (TimeoutException) { }
+        }
         var done = _openMotionDone?.Task;
         if (done == null || done.IsCompleted) return;
         try { await done.WaitAsync(TimeSpan.FromMilliseconds(900), ct); }

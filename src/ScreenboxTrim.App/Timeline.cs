@@ -188,7 +188,9 @@ public sealed partial class Timeline : UserControl
     public bool SnapEnabled { get; set; } = true;
 
     /// <summary>Where the track line sits, measured from the top of the bar. The editing strip grows out of it.</summary>
-    public double TrackCenter => LabelLane + (_editing ? StripTop + StripHeight / 2 : 10);
+    public double PlaybackHeight => LabelLane + NormalBar;
+    public double PlaybackCenter => LabelLane + NormalBar / 2;
+    public double TrackCenter => _editing ? LabelLane + StripTop + StripHeight / 2 : PlaybackCenter;
 
     /// <summary>Still frames shown above the bar while hovering or dragging.</summary>
     public PreviewFrames Previews
@@ -1576,10 +1578,10 @@ public sealed partial class Timeline : UserControl
         return new Motion.Tween[]
         {
             new(_pieceLayer.RenderTransform, "ScaleY", 4.0 / StripHeight, 1, ms, curve),
-            new(_pieceLayer, "Opacity", 0, 1, ms, curve),
-            new(_startHandle, "Opacity", 0, 1, ms, curve),
-            new(_endHandle, "Opacity", 0, 1, ms, curve),
-            new(_playhead, "Opacity", 0, 1, ms, curve),
+            new(_pieceLayer, "Opacity", 0, 1, ms, Motion.Curve.Linear),
+            new(_startHandle, "Opacity", 0, 1, ms - 55, curve, 55),
+            new(_endHandle, "Opacity", 0, 1, ms - 55, curve, 55),
+            new(_playhead, "Opacity", 0, 1, ms - 55, curve, 55),
             new(_labelLayer, "Opacity", 0, 1, rest, DelayMs: delay),
             new(_startTime, "Opacity", 0, 1, rest, DelayMs: delay),
             new(_endTime, "Opacity", 0, 1, rest, DelayMs: delay),
@@ -1589,14 +1591,14 @@ public sealed partial class Timeline : UserControl
     /// <summary>The reverse: the labels are gone by the half way point, and the strip flattens back into the thin play bar.</summary>
     public Microsoft.UI.Xaml.Media.Animation.Timeline[] CollapseAnimations(int ms) => new Microsoft.UI.Xaml.Media.Animation.Timeline[]
     {
-        Motion.CubicOut(_pieceLayer.RenderTransform, "ScaleY", 1, 4.0 / StripHeight, ms),
+        Motion.Travel(_pieceLayer.RenderTransform, "ScaleY", 1, 4.0 / StripHeight, ms),
         Motion.Linear(_pieceLayer, "Opacity", 1, 0, ms),
-        Motion.Anim(_startHandle, "Opacity", 1, 0, ms),
-        Motion.Anim(_endHandle, "Opacity", 1, 0, ms),
+        Motion.Travel(_startHandle, "Opacity", 1, 0, ms - 45),
+        Motion.Travel(_endHandle, "Opacity", 1, 0, ms - 45),
         Motion.Anim(_labelLayer, "Opacity", 1, 0, ms / 2),
         Motion.Anim(_startTime, "Opacity", 1, 0, ms / 2),
         Motion.Anim(_endTime, "Opacity", 1, 0, ms / 2),
-        Motion.Anim(_playhead, "Opacity", 1, 0, ms),
+        Motion.Travel(_playhead, "Opacity", 1, 0, ms - 45),
         Motion.Anim(_overview, "Opacity", _overview.Opacity, 0, ms / 2),
     };
 }

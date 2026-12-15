@@ -55,6 +55,10 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        string startupFile = Environment.GetEnvironmentVariable("SCREENBOXTRIM_OPEN") ?? App.StartupFile;
+        bool direct = !string.IsNullOrEmpty(startupFile);
+        // Load VLC's native libraries alongside XAML construction on file launches.
+        var core = direct ? Task.Run(() => Core.Initialize()) : null;
         App.Trace("Window InitializeComponent begin");
         InitializeComponent();
         App.Trace("Window InitializeComponent complete");
@@ -64,7 +68,7 @@ public sealed partial class MainWindow : Window
             new Uri(Path.Combine(AppContext.BaseDirectory, "ScreenboxTrim.TitleIcon.png")));
         // Mica, like Screenbox: the wallpaper tints the window while it has focus and it turns flat grey when it does not.
         // Windows does the focus change itself. Root, the page area and the title bar are transparent to show it.
-        SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
+        if (!direct) SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleDrag);
         var bar = AppWindow.TitleBar;
@@ -76,7 +80,7 @@ public sealed partial class MainWindow : Window
 
         var coreWatch = Stopwatch.StartNew();
         App.Trace("LibVLC Core.Initialize begin");
-        Core.Initialize();
+        if (core == null) Core.Initialize(); else core.GetAwaiter().GetResult();
         App.Event("startup.core_ready", "elapsedMs=" + coreWatch.ElapsedMilliseconds);
         Video.Initialized += OnVideoInitialized;
 
@@ -116,7 +120,6 @@ public sealed partial class MainWindow : Window
         ControlsOverlay.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => PlaceToast());
         MiniBar.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => PlaceToast());
 
-        string startupFile = Environment.GetEnvironmentVariable("SCREENBOXTRIM_OPEN") ?? App.StartupFile;
         _settingVolume = true;
         VolumeSlider.Value = _settings.Muted ? 0 : _settings.Volume;
         _settingVolume = false;
@@ -150,7 +153,7 @@ public sealed partial class MainWindow : Window
                 // The file may have disappeared between the launch check and first layout.
                 if (!IsUrl(startupFile) && !File.Exists(startupFile))
                 {
-                    _startupLibraryDeferred = false;
+                    PrepareLibraryChrome();
                     PictureCover.Visibility = Visibility.Collapsed;
                     VideoHost.Opacity = 0;
                     Shell.Visibility = Visibility.Visible;
@@ -566,10 +569,21 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { App.Log("clip background", ex); }
     }
 
-    private void LoadDeferredLibrary()
+    // Home is hidden on a direct launch. Prepare its chrome after playback starts,
+    // or immediately if the user returns before the clip probe finishes.
+    private void PrepareLibraryChrome()
     {
         if (!_startupLibraryDeferred) return;
         _startupLibraryDeferred = false;
+        SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
+        RefreshDefaultPlayer();
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PolishNavItems);
+    }
+
+    private void LoadDeferredLibrary()
+    {
+        if (!_startupLibraryDeferred) return;
+        PrepareLibraryChrome();
         LoadRecent();
         LoadMusic();
     }

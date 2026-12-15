@@ -30,7 +30,7 @@ public sealed partial class MainWindow
         DefaultPlayerSettingsButton.Click += async (_, _) => await OpenDefaultAppsAsync();
         Activated += (_, args) =>
         {
-            if (args.WindowActivationState != WindowActivationState.Deactivated) RefreshDefaultPlayer();
+            if (args.WindowActivationState != WindowActivationState.Deactivated && !_startupLibraryDeferred) RefreshDefaultPlayer();
         };
 
         string feed = Settings.LocalUpdateFeed();
@@ -167,9 +167,9 @@ public sealed partial class MainWindow
         if (_updateBusy || _closing) return;
         if (!CanApplyUpdate())
         {
-            UpdateStatusText.Text = _saving
+            SwapText(UpdateStatusText, _saving
                 ? "A save is still running. Restart when it finishes."
-                : "Finish or close the current trim before restarting.";
+                : "Finish or close the current trim before restarting.");
             return;
         }
 
@@ -183,7 +183,7 @@ public sealed partial class MainWindow
             if (!CanApplyUpdate())
             {
                 SetUpdateReady(ready);
-                UpdateStatusText.Text = "Finish the current save or trim before restarting.";
+                SwapText(UpdateStatusText, "Finish the current save or trim before restarting.");
                 return;
             }
 

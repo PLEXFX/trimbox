@@ -9,7 +9,7 @@ public static class Motion
 {
     public const int EnterMs = 180, ExitMs = 140;
     /// <summary>Opening and closing Trim: a little softer than the other motion, still without overshoot.</summary>
-    public const int TrimEnterMs = 260, TrimExitMs = 220;
+    public const int TrimEnterMs = 215, TrimExitMs = 180;
 
     /// <summary>Strong ease-out (0.23, 1, 0.32, 1): starts fast, settles without overshoot. A delay holds the start value first.</summary>
     public static DoubleAnimationUsingKeyFrames Anim(DependencyObject target, string property, double from, double to, int ms, int delayMs = 0)
@@ -81,15 +81,16 @@ public static class Motion
         return a;
     }
 
-    /// <summary>The left menu's own curve (WinUI SplitView: KeySpline 0,0.35 0.15,1), for anything that moves with the menu.</summary>
-    public static DoubleAnimationUsingKeyFrames PaneCurve(DependencyObject target, string property, double from, double to, int ms, int delayMs = 0)
+    public static KeySpline TravelSpline() => new() { ControlPoint1 = new Point(0.26, 0.12), ControlPoint2 = new Point(0.30, 1) };
+
+    public static DoubleAnimationUsingKeyFrames Travel(DependencyObject target, string property, double from, double to, int ms, int delayMs = 0)
     {
         var a = Anim(target, property, from, to, ms, delayMs);
-        ((SplineDoubleKeyFrame)a.KeyFrames[^1]).KeySpline = new KeySpline { ControlPoint1 = new Point(0, 0.35), ControlPoint2 = new Point(0.15, 1) };
+        ((SplineDoubleKeyFrame)a.KeyFrames[^1]).KeySpline = TravelSpline();
         return a;
     }
 
-    public enum Curve { EaseOut, EaseIn, Linear, CubicOut, Pane }
+    public enum Curve { EaseOut, EaseIn, Linear, CubicOut, Travel }
 
     /// <summary>One value moving from one number to another.</summary>
     public sealed record Tween(DependencyObject Target, string Property, double From, double To, int Ms, Curve Curve = Curve.EaseOut, int DelayMs = 0);
@@ -109,7 +110,7 @@ public static class Motion
             Curve.EaseIn => EaseIn(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
             Curve.Linear => Linear(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
             Curve.CubicOut => CubicOut(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
-            Curve.Pane => PaneCurve(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
+            Curve.Travel => Travel(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
             _ => Anim(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
         })).ToArray();
         return PlayThen(() =>

@@ -32,7 +32,11 @@ public sealed partial class MainWindow
         // The opening picture (the clip's thumbnail) fades in and out over 150 ms instead of blinking
         if (_uiSettings.AnimationsEnabled) Poster.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(150) };
         // Left menu: nothing moves on press any more (Thomas, 2026-11-27); the shade fades, and the gear spins
-        Nav.Loaded += (_, _) => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PolishNavItems);
+        Nav.Loaded += (_, _) =>
+        {
+            if (Shell.Visibility == Visibility.Visible)
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PolishNavItems);
+        };
         Nav.PointerEntered += (_, _) => { if (!_navPolished) PolishNavItems(); };
         WireGear();
 

@@ -27,9 +27,6 @@ public sealed partial class MainWindow
     // The compress estimate: real encodes of a few samples at three quality levels, kept for the open video
     private SizeEstimator _sizeEstimator;
     private bool _suppressQuality;
-    private double _barFrom, _barTo;
-    private long _barStart;
-    private bool _barAnimating;
     private int _summaryKind = -1;
 
     private void WireEditor()
@@ -67,10 +64,28 @@ public sealed partial class MainWindow
             CompressButton.IsChecked = _compressOpen;
         };
         CompressFlyout.Opening += (_, _) => OnCompressOpening();
-        CompressFlyout.Opened += (_, _) => _menusOpen++;
+        void RevealPanel()
+        {
+            CompressPanel.Opacity = 1;
+            CompressPanel.Translation = System.Numerics.Vector3.Zero;
+        }
+        CompressPanel.Loaded += (_, _) => RevealPanel();
+        CompressFlyout.Opened += (_, _) => { _menusOpen++; RevealPanel(); };
+        CompressFlyout.Closing += (_, _) =>
+        {
+            if (!Animate || _accessibility.HighContrast) return;
+            // The presenter owns light dismiss, focus and the acrylic surface. Let its
+            // native close run immediately while the contents settle toward the button.
+            CompressPanel.Translation = new System.Numerics.Vector3(0, 5, 0);
+            CompressPanel.Opacity = 0;
+        };
         CompressFlyout.Closed += (_, _) =>
         {
             _compressOpen = false;
+            CompressPanel.OpacityTransition = null;
+            CompressPanel.TranslationTransition = null;
+            CompressPanel.Opacity = 1;
+            CompressPanel.Translation = System.Numerics.Vector3.Zero;
             ResetCompressModeMotion();
             _compressClosedAt = Stopwatch.GetTimestamp();
             CompressButton.IsChecked = false;
@@ -186,7 +201,7 @@ public sealed partial class MainWindow
         // Cut points were found in the background when the video opened, so they are normally ready right now
         _ = LoadKeyframesAsync(_path, plan);
         UpdateEditUi();
-        if (animate) PlayEditEnter(trackBefore, overlayBefore);
+        _editEntrance = animate ? PlayEditEnter(trackBefore, overlayBefore) : Task.CompletedTask;
     }
 
     // ---------- cut points, found in the background when a video opens ----------
@@ -238,44 +253,36 @@ public sealed partial class MainWindow
         catch { return 0; }
     }
 
-    /// <summary>
-    /// Clicking Trim: the thin play bar grows into the editing strip, which rises from where the bar was, and the black
-    /// behind the controls rises with it (it used to jump to full height in the first frame: the flash Thomas saw,
-    /// 2026-12-09). The edit tools fade in and rise 10 px a moment later. 260 ms cubic ease-out, so the first frames
-    /// move a few pixels instead of a big leap; no overshoot. The section times and labels wait until the strip is nearly
-    /// full size. Reduced motion: a fade only. Keyboard (E, C) opens the editor instantly.
-    /// </summary>
-    private void PlayEditEnter(double trackBefore, double overlayBefore)
+    private Task _editEntrance = Task.CompletedTask;
+
+    // Keep the strip and backdrop together, with the tools following once there is room.
+    private Task PlayEditEnter(double trackBefore, double overlayBefore)
     {
         var seekShift = (Microsoft.UI.Xaml.Media.TranslateTransform)SeekBar.RenderTransform;
         if (!_uiSettings.AnimationsEnabled)
         {
-            _ = Motion.Run(null, new Motion.Tween(EditBar, "Opacity", 0, 1, Motion.EnterMs));
-            return;
+            return Motion.Run(null, new Motion.Tween(EditBar, "Opacity", 0, 1, Motion.EnterMs));
         }
         // Measure the new layout now, then hold everything at its start pose from this very frame:
         // the strip sits where the thin bar was, flat, and the tools are invisible. No frame shows the end pose early.
         ControlsOverlay.UpdateLayout();
         double delta = trackBefore > 0 ? Math.Clamp(trackBefore - TrackLineY(), 0, 200) : 0;
         double grow = overlayBefore > 0 ? Math.Clamp(ControlsOverlay.ActualHeight - overlayBefore, 0, 300) : delta;
-        _overlayThinHeight = overlayBefore;
         var toolShift = EditBarShift();
         var tweens = new List<Motion.Tween>
         {
-            new(seekShift, "Y", delta, 0, Motion.TrimEnterMs, Motion.Curve.CubicOut),
-            new(BackdropShift, "Y", grow, 0, Motion.TrimEnterMs, Motion.Curve.CubicOut),
-            new(EditBar, "Opacity", 0, 1, 200, Motion.Curve.CubicOut, 60),
-            new(toolShift, "Y", 10, 0, 200, Motion.Curve.CubicOut, 60),
+            new(seekShift, "Y", delta, 0, Motion.TrimEnterMs, Motion.Curve.Travel),
+            new(BackdropShift, "Y", grow, 0, Motion.TrimEnterMs, Motion.Curve.Travel),
+            new(EditBar, "Opacity", 0, 1, Motion.TrimEnterMs - 65, Motion.Curve.Travel, 65),
+            new(toolShift, "Y", 8, 0, Motion.TrimEnterMs - 65, Motion.Curve.Travel, 65),
         };
-        tweens.AddRange(SeekBar.ExpandTweens(Motion.TrimEnterMs, Motion.Curve.CubicOut));
+        tweens.AddRange(SeekBar.ExpandTweens(Motion.TrimEnterMs, Motion.Curve.Travel));
         // The thin bar fades out over the first part while the strip fades in on the same line
         SeekBar.HoldNormalBar(1);
-        tweens.AddRange(SeekBar.NormalBarTweens(1, 0, 150));
-        _ = Motion.Run(SeekBar.ReleaseNormalBar, tweens.ToArray());
+        tweens.AddRange(SeekBar.NormalBarTweens(1, 0, Motion.TrimEnterMs));
+        return Motion.Run(SeekBar.ReleaseNormalBar, tweens.ToArray());
     }
 
-    /// <summary>The panel's height before Trim opened, so closing knows how far the black has to come down.</summary>
-    private double _overlayThinHeight;
 
     private Microsoft.UI.Xaml.Media.TranslateTransform BackdropShift => (Microsoft.UI.Xaml.Media.TranslateTransform)ControlsBackdrop.RenderTransform;
 
@@ -286,7 +293,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// The reverse of opening, in 220 ms: the tools fade and sink first while the strip flattens and moves down to where
+    /// The reverse of opening: the tools fade and sink first while the strip flattens and moves down to where
     /// the thin play bar will be, and the black comes down with it to the closed panel's height, so the last frame of the
     /// motion is exactly the closed layout. <paramref name="finish"/> closes the editor in that same frame. Reduced
     /// motion: the tools fade only.
@@ -297,22 +304,19 @@ public sealed partial class MainWindow
         if (!_uiSettings.AnimationsEnabled)
             return Motion.PlayThen(finish, Motion.Anim(EditBar, "Opacity", 1, 0, Motion.ExitMs));
         var seekShift = (Microsoft.UI.Xaml.Media.TranslateTransform)SeekBar.RenderTransform;
-        // Closed, the bar sits lower by the tool row plus the editing strip's extra height (see Timeline: 22 vs 10)
-        double drop = EditBar.ActualHeight + 12;
-        // Closed, the panel loses the tool row and the strip's extra height
-        double shrink = _overlayThinHeight > 0 ? ControlsOverlay.ActualHeight - _overlayThinHeight : drop + 12;
-        shrink = Math.Clamp(shrink, 0, 300);
+        // Use current geometry even after a resize or a keyboard entry.
+        double shrink = EditBar.ActualHeight + SeekBar.Height - SeekBar.PlaybackHeight;
+        double drop = shrink - (SeekBar.TrackCenter - SeekBar.PlaybackCenter);
         var anims = new List<Microsoft.UI.Xaml.Media.Animation.Timeline>
         {
-            Motion.CubicOut(EditBar, "Opacity", 1, 0, 120),
-            Motion.CubicOut(EditBarShift(), "Y", 0, 8, 120),
-            Motion.CubicOut(seekShift, "Y", 0, drop, Motion.TrimExitMs),
-            Motion.CubicOut(BackdropShift, "Y", 0, shrink, Motion.TrimExitMs),
+            Motion.Travel(EditBar, "Opacity", 1, 0, 100),
+            Motion.Travel(EditBarShift(), "Y", 0, 8, 100),
+            Motion.Travel(seekShift, "Y", 0, drop, Motion.TrimExitMs),
+            Motion.Travel(BackdropShift, "Y", 0, shrink, Motion.TrimExitMs),
         };
         anims.AddRange(SeekBar.CollapseAnimations(Motion.TrimExitMs));
-        // The thin bar fades back in on the strip's line over the second half, so closing ends on the play bar itself
         SeekBar.HoldNormalBar(0);
-        anims.AddRange(SeekBar.NormalBarAnimations(0, 1, Motion.TrimExitMs / 2, Motion.TrimExitMs / 2));
+        anims.AddRange(SeekBar.NormalBarAnimations(0, 1, Motion.TrimExitMs));
         return Motion.PlayThen(() => { finish(); SeekBar.ReleaseNormalBar(); }, anims.ToArray());
     }
 
@@ -347,6 +351,13 @@ public sealed partial class MainWindow
         _exitingEdit = true;
         try
         {
+            // Let a fast second click finish the entrance before checking for unsaved changes.
+            if (animate && !_editEntrance.IsCompleted)
+            {
+                var openingPlan = _plan;
+                await _editEntrance;
+                if (openingPlan == null || openingPlan != _plan) return;
+            }
             if (_plan != null && !_plan.IsUnchanged)
             {
                 var dialog = new ContentDialog
@@ -554,6 +565,13 @@ public sealed partial class MainWindow
     private void OnCompressOpening()
     {
         _compressOpen = true;
+        if (Animate && !_accessibility.HighContrast)
+        {
+            CompressPanel.Opacity = 0;
+            CompressPanel.Translation = new System.Numerics.Vector3(0, 6, 0);
+            CompressPanel.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(120) };
+            CompressPanel.TranslationTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(145) };
+        }
         _compressCut = CutPending;
         CompressButton.IsChecked = true;
         CompressStart.IsEnabled = !_compressCut || _keysReady;
@@ -576,6 +594,8 @@ public sealed partial class MainWindow
         CompressModeViewport.Height = double.NaN;
         CompressModeViewport.Clip = null;
         CompressModeContent.Opacity = 1;
+        CompressModeContent.IsHitTestVisible = true;
+        CompressStart.IsEnabled = !_compressCut || _keysReady;
     }
 
     private void SwitchCompressMode()
@@ -583,17 +603,27 @@ public sealed partial class MainWindow
         double from = CompressModeViewport.ActualHeight;
         double width = CompressModeViewport.ActualWidth;
         int motion = ++_compressModeMotion;
-        if (!_uiSettings.AnimationsEnabled || from < 1 || width < 1)
+        if (!Animate || _accessibility.HighContrast || from < 1 || width < 1)
         {
             ResetCompressModeMotion();
             UpdateCompressMode();
             return;
         }
 
-        // Lock the visible height before swapping content. Do not reset to Auto between rapid toggles.
+        // Keep the current pose on reversal. Swap only when the old controls are invisible.
         _compressModeAnimating = true;
+        CompressModeContent.IsHitTestVisible = false;
+        CompressStart.IsEnabled = false;
         CompressModeViewport.Height = from;
-        double startingOpacity = Math.Min(0.8, CompressModeContent.Opacity);
+        double opacity = CompressModeContent.Opacity;
+        if (opacity < 0.01) ResizeCompressMode(motion, from, width);
+        else Motion.Drive(Math.Max(1, (int)(45 * opacity)), p => CompressModeContent.Opacity = opacity * (1 - p),
+            () => ResizeCompressMode(motion, from, width),
+            () => _compressOpen && motion == _compressModeMotion, Motion.Curve.Linear);
+    }
+
+    private void ResizeCompressMode(int motion, double from, double width)
+    {
         UpdateCompressMode();
         CompressModeContent.Measure(new Windows.Foundation.Size(width, double.PositiveInfinity));
         double to = CompressModeContent.DesiredSize.Height;
@@ -607,15 +637,16 @@ public sealed partial class MainWindow
             ?? new Microsoft.UI.Xaml.Media.RectangleGeometry();
         CompressModeViewport.Clip = clip;
         double scale = Root.XamlRoot?.RasterizationScale ?? 1;
-        Motion.Drive(Motion.EnterMs, p =>
+        Motion.Drive(165, p =>
         {
             // Keep the flyout's placement and the clip aligned to the same physical pixel.
-            double height = Math.Round((from + (to - from) * p) * scale) / scale;
+            double eased = p * p * (3 - 2 * p);
+            double height = Math.Round((from + (to - from) * eased) * scale) / scale;
             if (CompressModeViewport.Height != height) CompressModeViewport.Height = height;
             if (clip.Rect.Height != height || clip.Rect.Width != width)
                 clip.Rect = new Windows.Foundation.Rect(0, 0, width, height);
-            CompressModeContent.Opacity = startingOpacity + (1 - startingOpacity) * p;
-        }, ResetCompressModeMotion, () => _compressOpen && motion == _compressModeMotion);
+            CompressModeContent.Opacity = Motion.CubicOutAt(Math.Max(0, (p - 0.18) / 0.82));
+        }, ResetCompressModeMotion, () => _compressOpen && motion == _compressModeMotion, Motion.Curve.Linear);
     }
 
     private void UpdateCompressMode()
@@ -698,6 +729,9 @@ public sealed partial class MainWindow
         try { source = new FileInfo(_path).Length; } catch { source = _info.SizeBytes; }
         if (source <= 0) source = Math.Max(1, _info.SizeBytes);
         double saved = 1 - bytes.Value / (double)source;
+        // Fade in the first result only. Subsequent slider values must track the pointer.
+        if (animate && EstimateMain.Text == "Working out the size")
+            RiseIn(EstimateNumbers, 3, 125);
         EstimateMain.Text = "About " + MediaFolder.FormatSize(bytes.Value);
         EstimateSaved.Text = saved > 0.01 ? $"{saved:P0} smaller" : "Not smaller";
         string how = _hardware ? "HEVC on your graphics card." : "HEVC on the processor, which is slower.";
@@ -710,35 +744,14 @@ public sealed partial class MainWindow
         SetEstimateBar(bytes.Value / (double)source, animate);
     }
 
-    /// <summary>The bar against the current size grows to its new length in 160 ms (instantly without Windows animations).</summary>
+    // Scale the fill on the compositor. The full track stays measured once, even while dragging.
     private void SetEstimateBar(double fraction, bool animate)
     {
-        // Before the first layout the track has no width yet: 340 panel - 2 x 14 padding - 2 x 14 card padding = 284
-        // (was 312, so the bar overshot on the first open and then jumped back)
-        double track = EstimateBarTrack.ActualWidth > 0 ? EstimateBarTrack.ActualWidth : 284;
-        double to = fraction <= 0 ? 0 : track * Math.Clamp(fraction, 0.02, 1);
-        if (Math.Abs(to - _barTo) < 0.5 && (_barAnimating || Math.Abs(EstimateBar.Width - to) < 0.5)) return;
-        _barTo = to;
-        if (!animate || !_uiSettings.AnimationsEnabled) { EstimateBar.Width = to; StopBar(); return; }
-        _barFrom = EstimateBar.Width;
-        _barStart = Stopwatch.GetTimestamp();
-        if (_barAnimating) return;
-        _barAnimating = true;
-        Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += OnBarFrame;
-    }
-
-    private void OnBarFrame(object sender, object e)
-    {
-        double p = Stopwatch.GetElapsedTime(_barStart).TotalMilliseconds / 160;
-        if (p >= 1) { EstimateBar.Width = _barTo; StopBar(); return; }
-        EstimateBar.Width = _barFrom + (_barTo - _barFrom) * Motion.EaseOut(p);
-    }
-
-    private void StopBar()
-    {
-        if (!_barAnimating) return;
-        _barAnimating = false;
-        Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnBarFrame;
+        if (animate && Animate)
+            EstimateBar.ScaleTransition ??= new Vector3Transition { Duration = TimeSpan.FromMilliseconds(125) };
+        else EstimateBar.ScaleTransition = null;
+        float fill = fraction <= 0 ? 0 : (float)Math.Clamp(fraction, 0.02, 1);
+        EstimateBar.Scale = new System.Numerics.Vector3(fill, 1, 1);
     }
 
     // ---------- saving ----------
@@ -930,6 +943,7 @@ public sealed partial class MainWindow
         }
         else if (SaveCard.Visibility == Visibility.Visible)
         {
+            SaveCard.Translation = new System.Numerics.Vector3(0, 6, 0);
             SaveCard.Opacity = 0;
             var wait = DispatcherQueue.CreateTimer();
             wait.Interval = TimeSpan.FromMilliseconds(170);

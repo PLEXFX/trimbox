@@ -892,7 +892,7 @@
                                         <Setter Property="RequestedTheme" Value="Dark" />
                                     </Style>
                                 </Flyout.FlyoutPresenterStyle>
-                                <StackPanel Width="340" Padding="14" Spacing="12" RequestedTheme="Dark">
+                                <StackPanel x:Name="CompressPanel" Width="340" Padding="14" Spacing="12" RequestedTheme="Dark">
                                     <StackPanel Spacing="5">
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
@@ -935,7 +935,7 @@
                                             </StackPanel>
                                         </Grid>
                                         <Grid x:Name="EstimateBarTrack" Grid.Row="1" Height="6" CornerRadius="3" Background="#33FFFFFF">
-                                            <Rectangle x:Name="EstimateBar" HorizontalAlignment="Left" Width="0" RadiusX="3" RadiusY="3" Fill="#C8C8C8" />
+                                            <Rectangle x:Name="EstimateBar" HorizontalAlignment="Stretch" RadiusX="3" RadiusY="3" Fill="#C8C8C8" />
                                         </Grid>
                                         <!-- Two lines are always reserved, so the panel never changes height when the text arrives -->
                                         <TextBlock x:Name="EstimateSub" Grid.Row="2" MinHeight="32" MaxLines="2" TextTrimming="CharacterEllipsis" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
@@ -948,7 +948,7 @@
                                     </Border>
                                     <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                                         <Button x:Name="CompressCancel" Content="Cancel" />
-                                        <Button x:Name="CompressStart" Content="Compress" Style="{StaticResource AccentButtonStyle}" />
+                                        <Button x:Name="CompressStart" MinWidth="98" Content="Compress" Style="{StaticResource AccentButtonStyle}" />
                                     </StackPanel>
                                 </StackPanel>
                             </Flyout>

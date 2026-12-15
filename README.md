@@ -2,7 +2,7 @@
 
 **Play, trim, and compress video on Windows 11.** Start with a clip, cut out what you don’t want, and save a copy without switching apps. Free and open source. No account needed.
 
-[**Download Trimbox 0.4.5 Beta 1 for Windows (x64)**](https://github.com/PLEXFX/trimbox/releases/download/v0.4.5-beta1/Trimbox-Setup.exe) · [Release notes and downloads](https://github.com/PLEXFX/trimbox/releases/tag/v0.4.5-beta1)
+[**Download Trimbox 0.4.6 Beta 1 for Windows (x64)**](https://github.com/PLEXFX/trimbox/releases/download/v0.4.6-beta1/Trimbox-Setup.exe) · [Release notes and downloads](https://github.com/PLEXFX/trimbox/releases/tag/v0.4.6-beta1)
 
 ## Open a clip
 

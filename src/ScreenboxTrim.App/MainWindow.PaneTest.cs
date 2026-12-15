@@ -28,6 +28,11 @@ public sealed partial class MainWindow
         await Task.Delay(600);
         App.Event("test.pane.mode", $"mode={Nav.DisplayMode}; open={Nav.IsPaneOpen}");
         if (Nav.DisplayMode != NavigationViewDisplayMode.Expanded) return;
+        // A collapsed mini bar skips the storyboard and gives a meaningless alignment reading.
+        var originalVisibility = MiniBar.Visibility;
+        PlaceMiniBar();
+        MiniBar.Visibility = Visibility.Visible;
+        await Task.Delay(150);
         for (int round = 0; round < 2; round++)
         {
             foreach (bool open in new[] { false, true })
@@ -60,6 +65,7 @@ public sealed partial class MainWindow
                 await Task.Delay(250);
             }
         }
+        MiniBar.Visibility = originalVisibility;
         App.Event("test.pane.done", "ok");
     }
 }

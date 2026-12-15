@@ -15,10 +15,12 @@ public sealed partial class MainWindow
             await Task.Delay(500);
             OpenCompress();
             await Task.Delay(350);
+            if (CompressPanel.Opacity != 1 || CompressPanel.Translation.Y != 0)
+                throw new InvalidOperationException("Compress entrance did not settle.");
             double qualityHeight = CompressModeViewport.ActualHeight;
             string originalSize = CompressNow.Text;
             CompressModePicker.SelectedIndex = 1;
-            await Task.Delay(35);
+            await Task.Delay(110);
             double middleHeight = CompressModeViewport.ActualHeight;
             CompressModePicker.SelectedIndex = 0;
             await Task.Delay(35);
@@ -31,6 +33,18 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("Compress mode switch did not settle.");
             CompressFlyout.Hide();
             await Task.Delay(200);
+
+            if (_compressOpen || CompressPanel.Opacity != 1 || CompressPanel.Translation.Y != 0)
+                throw new InvalidOperationException("Compress exit did not reset.");
+            OpenCompress();
+            await Task.Delay(250);
+            CompressModePicker.SelectedIndex = 0;
+            await Task.Delay(330);
+            if (Math.Abs(CompressModeViewport.ActualHeight - qualityHeight) > 1 ||
+                !CompressModeContent.IsHitTestVisible || !CompressStart.IsEnabled || CompressModeContent.Opacity != 1)
+                throw new InvalidOperationException("Compress did not restore Quality on reopen.");
+            CompressFlyout.Hide();
+            await Task.Delay(250);
 
             ShowSaveCard(true);
             await Task.Delay(180);
@@ -46,6 +60,7 @@ public sealed partial class MainWindow
             dialog.Opened += (_, _) => DispatcherQueue.TryEnqueue(() =>
             {
                 dialogLit = _edges.Any(edge => edge.Element.Name == "BackgroundElement");
+                App.Event("test.dialog.surface", $"lit={dialogLit}; children={VisualTreeHelper.GetChildrenCount(dialog)}; popups={string.Join(",", VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).Select(p => p.Child?.GetType().Name))}; surface={FindDialogSurface(dialog)?.Name}");
                 dialog.Hide();
             });
             await ShowLitDialogAsync(dialog);

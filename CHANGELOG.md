@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.6-beta1 (2026-12-14)
+
+- File Explorer playback shows the first picture sooner by deferring Home setup and shortening the opening fade.
+- Refined the transitions for Trim, Compress, and the navigation pane.
+- The Compress size bar follows the quality slider more closely.
+
 ## 0.4.5-beta1 (2026-12-13)
 
 - Trim opens sooner when you press E right after loading a video. Cut points still snap to the same keyframes.

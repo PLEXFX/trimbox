@@ -26,7 +26,7 @@ public sealed partial class MainWindow
             PrefetchEstimate();
             OpenCompress(SaveGroup);
             for (int i = 0; i < 40 && (_sizeEstimator == null || !_sizeEstimator.Complete); i++) await Task.Delay(250);
-            App.Event("test.cutpack.panel", $"open={_compressOpen}; cut={_compressCut}; title={CompressTitle.Text}; button={CompressStart.Content}; enabled={CompressStart.IsEnabled}; main={EstimateMain.Text}; saved={EstimateSaved.Text}; sub={EstimateSub.Text}; bar={EstimateBar.Width:0}/{EstimateBarTrack.ActualWidth:0}");
+            App.Event("test.cutpack.panel", $"open={_compressOpen}; cut={_compressCut}; title={CompressTitle.Text}; button={CompressStart.Content}; enabled={CompressStart.IsEnabled}; main={EstimateMain.Text}; saved={EstimateSaved.Text}; sub={EstimateSub.Text}; bar={EstimateBar.ActualWidth * EstimateBar.Scale.X:0}/{EstimateBarTrack.ActualWidth:0}");
             var titles = new List<string>();
             void Watch(object s, object e) { if (titles.Count == 0 || titles[^1] != SaveTitle.Text) titles.Add(SaveTitle.Text); }
             Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += Watch;

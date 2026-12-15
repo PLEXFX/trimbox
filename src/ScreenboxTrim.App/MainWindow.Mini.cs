@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 
 namespace ScreenboxTrim;
 
@@ -40,6 +41,7 @@ public sealed partial class MainWindow
         MiniSeek.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => { if (_mini) { _miniSeekDragging = true; BeginScrub(); } }), true);
         MiniSeek.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => EndMiniSeek()), true);
         MiniSeek.PointerCaptureLost += (_, _) => EndMiniSeek();
+        Nav.Loaded += (_, _) => ConfigurePaneMotion();
         Nav.DisplayModeChanged += (_, _) => MovePaneContent(Nav.IsPaneOpen);
         Nav.PaneOpening += (_, _) => MovePaneContent(true);
         Nav.PaneClosing += (_, _) => MovePaneContent(false);
@@ -181,6 +183,7 @@ public sealed partial class MainWindow
         OpeningRing.Visibility = Visibility.Collapsed;
         HideOsd();
         HideBadge();
+        LoadDeferredLibrary();
         Shell.Visibility = Visibility.Visible;
         PlaceMiniBar();
         MiniBar.Visibility = Visibility.Visible;
@@ -227,30 +230,46 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>
-    /// The left menu opening or closing. The page itself is moved by the NavigationView's own SplitView (it slides the
-    /// page from its old spot over 200 ms), so the app must not move it as well. It used to, and the two offsets added
-    /// up: for one frame the page jumped a full menu width the wrong way, then slid back twice as far (the jitter
-    /// Thomas reported, 2026-12-05; SCREENBOXTRIM_TEST_PANE measured it). Only the bottom player follows here, with
-    /// the SplitView's own curve and time, as a storyboard so it runs off the UI thread like the page does.
-    /// </summary>
+    // Keep SplitView in charge of layout. Retune its page and clip together, only for
+    // docked transitions. Leave other templates and the floating menu alone.
+    private bool _smoothPane;
+
+    private void ConfigurePaneMotion()
+    {
+        _smoothPane = false;
+        var split = FindNamed<SplitView>(Nav, "RootSplitView");
+        if (split == null || VisualTreeHelper.GetChildrenCount(split) == 0 ||
+            VisualTreeHelper.GetChild(split, 0) is not FrameworkElement root) return;
+        var frames = VisualStateManager.GetVisualStateGroups(root)
+            .SelectMany(group => group.Transitions)
+            .Where(t => (t.From, t.To) is ("ClosedCompactLeft", "OpenInlineLeft") or ("OpenInlineLeft", "ClosedCompactLeft"))
+            .Where(t => t.Storyboard != null)
+            .SelectMany(t => t.Storyboard.Children.OfType<DoubleAnimationUsingKeyFrames>())
+            .SelectMany(a => a.KeyFrames.OfType<SplineDoubleKeyFrame>())
+            .ToArray();
+        if (frames.Length != 4) return;
+        foreach (var frame in frames) frame.KeySpline = Motion.TravelSpline();
+        _smoothPane = true;
+        App.Event("motion.pane", "docked splines updated");
+    }
+
     private void MovePaneContent(bool open)
     {
         var bar = (TranslateTransform)MiniBar.RenderTransform;
         var video = (TranslateTransform)VideoHost.RenderTransform;
         var shadow = MiniBarShadow.RenderTransform as TranslateTransform;
         if (_navContent?.RenderTransform is TranslateTransform page) page.X = 0;
-        _paneStop?.Invoke();
-        _paneStop = null;
         double barBefore = MiniBar.Margin.Left + bar.X;
         double oldMargin = MiniBar.Margin.Left;
         PlaceMiniBar(open);
         if (oldMargin == MiniBar.Margin.Left) return;
+        _paneStop?.Invoke();
+        _paneStop = null;
         int paneMotion = ++_paneMotion;
         double from = barBefore - MiniBar.Margin.Left;
-        var tweens = new List<Motion.Tween> { new(bar, "X", from, 0, PaneMs, Motion.Curve.Pane) };
-        if (shadow != null) tweens.Add(new(shadow, "X", from, 0, PaneMs, Motion.Curve.Pane));
-        if (_mini) tweens.Add(new(video, "X", from, 0, PaneMs, Motion.Curve.Pane));
+        var tweens = new List<Motion.Tween> { new(bar, "X", from, 0, PaneMs, Motion.Curve.Travel) };
+        if (shadow != null) tweens.Add(new(shadow, "X", from, 0, PaneMs, Motion.Curve.Travel));
+        if (_mini) tweens.Add(new(video, "X", from, 0, PaneMs, Motion.Curve.Travel));
         video.X = 0;
         if (!Animate || MiniBar.Visibility != Visibility.Visible || Math.Abs(from) < 0.5)
         {
@@ -261,7 +280,14 @@ public sealed partial class MainWindow
         foreach (var t in tweens)
         {
             Motion.Set(t.Target, t.Property, t.From);
-            sb.Children.Add(Motion.PaneCurve(t.Target, t.Property, t.From, 0, PaneMs));
+            var animation = Motion.Travel(t.Target, t.Property, t.From, 0, PaneMs);
+            if (!_smoothPane)
+                ((SplineDoubleKeyFrame)animation.KeyFrames[^1]).KeySpline = new KeySpline
+                {
+                    ControlPoint1 = new Windows.Foundation.Point(0, 0.35),
+                    ControlPoint2 = new Windows.Foundation.Point(0.15, 1)
+                };
+            sb.Children.Add(animation);
         }
         void Finish()
         {
