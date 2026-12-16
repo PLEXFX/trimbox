@@ -93,7 +93,27 @@ public sealed class CutPlan
     public void SetKeyframes(IReadOnlyList<double> keyframes)
     {
         _keyframes = keyframes;
+        AlignEarlyCuts();
         Changed?.Invoke();
+    }
+
+    // Never merge two early cuts or discard a section when the scan arrives.
+    // An ambiguous point remains editable, but cannot be exported.
+    public bool Verified => HasKeyframes && _pending == null &&
+        _cuts.All(t => Math.Abs(SnapToKeyframe(t) - t) < 1e-6);
+
+    private void AlignEarlyCuts()
+    {
+        if (!HasKeyframes || _cuts.Count == 0) return;
+        var aligned = _cuts.Select(SnapToKeyframe).ToArray();
+        for (int i = 0; i < aligned.Length; i++)
+        {
+            double previous = i == 0 ? 0 : aligned[i - 1];
+            if (aligned[i] - previous < Epsilon || Duration - aligned[i] < Epsilon) return;
+        }
+        _cuts.Clear();
+        _cuts.AddRange(aligned);
+        _pieces = null;
     }
 
     /// <summary>The keyframe closest to <paramref name="time"/>, or the time itself when none are known.</summary>
@@ -308,6 +328,7 @@ public sealed class CutPlan
         if (_undo.Count == 0) return;
         _redo.Push(Capture());
         Restore(_undo.Pop());
+        AlignEarlyCuts();
         Changed?.Invoke();
     }
 
@@ -316,6 +337,7 @@ public sealed class CutPlan
         if (_redo.Count == 0) return;
         _undo.Push(Capture());
         Restore(_redo.Pop());
+        AlignEarlyCuts();
         Changed?.Invoke();
     }
 

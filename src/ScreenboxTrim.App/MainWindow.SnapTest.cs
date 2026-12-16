@@ -7,6 +7,37 @@ namespace ScreenboxTrim;
 public sealed partial class MainWindow
 {
     private bool _snapTestDone;
+    private TaskCompletionSource _earlyGate;
+
+    private async Task CheckEarlyEditAsync()
+    {
+        try
+        {
+            _earlyGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!await RequestEditAsync(true)) throw new InvalidOperationException("Trim did not open");
+            await Task.Delay(500);
+            if (_keysReady || !SplitButton.IsEnabled) throw new InvalidOperationException("Early split unavailable");
+            DoSplitAt(19.8); DoSplitAt(39.8);
+            SeekBar.SelectedIndex = 1;
+            foreach (var line in SeekBar.RunSnapTest()) App.Event("test.early.drag", line);
+            SeekBar.SelectedIndex = 1;
+            DoToggleKeep();
+            if (_plan.PieceCount != 3 || _plan.IsUnchanged || SaveCutButton.IsEnabled)
+                throw new InvalidOperationException("Provisional edit or save guard failed");
+            SeekBar.TestScrubStart(24);
+            _earlyGate.TrySetResult();
+            for (int i = 0; i < 100 && _keys == null; i++) await Task.Delay(50);
+            if (_keys == null || _keysReady || SplitButton.IsEnabled) throw new InvalidOperationException("Scan during drag");
+            SeekBar.TestScrubEnd();
+            if (!_plan.Verified || !SplitButton.IsEnabled || !SaveCutButton.IsEnabled || _plan.PieceCount != 3)
+                throw new InvalidOperationException("Release did not restore commands");
+            App.Event("test.early.pass", string.Join(",", _plan.Cuts));
+            _plan.Reset();
+            await ExitEditAsync(true);
+        }
+        catch (Exception ex) { App.Event("test.early.fail", ex.ToString()); }
+        finally { _earlyGate?.TrySetResult(); _earlyGate = null; }
+    }
 
     private async Task CheckCompressMotionAsync()
     {
@@ -81,6 +112,13 @@ public sealed partial class MainWindow
     private async void RunSnapTestOnce()
     {
         if (_snapTestDone) return;
+        if (Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_EARLY") == "1" &&
+            Environment.GetEnvironmentVariable("SCREENBOXTRIM_HOME") != null)
+        {
+            _snapTestDone = true;
+            await CheckEarlyEditAsync();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_COMPRESS_MOTION") == "1")
         {
             _snapTestDone = true;

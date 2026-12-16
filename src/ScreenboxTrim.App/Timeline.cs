@@ -208,6 +208,7 @@ public sealed partial class Timeline : UserControl
     public event Action<double, bool> DragMoved;
     /// <summary>The drag ended (or was cancelled) and the video belongs at this time.</summary>
     public event Action<double> DragEnded;
+    public event Action EdgeCommitted;
     public event Action SelectionChanged;
 
     public Timeline()
@@ -586,7 +587,7 @@ public sealed partial class Timeline : UserControl
             double eased = PlaceSelectionFrame(selectedIndex, selectedX, selectedW, now);
 
             var selected = pieces[selectedIndex];
-            _startHandle.IsEnabled = _endHandle.IsEnabled = plan.HasKeyframes;
+            _startHandle.IsEnabled = _endHandle.IsEnabled = true;
             // The handles glide with the selection outline after an edit made by a key or a button
             double sTarget = XDraw(selected.Start), eTarget = XDraw(selected.End);
             double sx = _frameAnimating && !double.IsNaN(_hsShown) ? _hsFrom + (sTarget - _hsFrom) * eased : sTarget;
@@ -1085,7 +1086,7 @@ public sealed partial class Timeline : UserControl
 
     private int EdgeAt(double x)
     {
-        if (!_editing || _plan == null || !_plan.HasKeyframes) return -1;
+        if (!_editing || _plan == null) return -1;
         var p = _plan.Pieces[SelectedIndex];
         double a = Math.Abs(XOf(p.Start) - x), b = Math.Abs(XOf(p.End) - x);
         if (Math.Min(a, b) > HandleWidth / 2) return -1;
@@ -1327,7 +1328,7 @@ public sealed partial class Timeline : UserControl
             // The pointer is past the furthest keyframe this edge may use: stay on that keyframe
             drawX = keyX;
         }
-        else if (SnapEnabled)
+        else if (SnapEnabled && _plan.HasKeyframes)
         {
             double after = XOf(_plan.NextKeyframe(t)) - keyX, before = keyX - XOf(_plan.PreviousKeyframe(t));
             double spacing = Math.Min(after > 0.5 ? after : double.MaxValue, before > 0.5 ? before : double.MaxValue);
@@ -1348,7 +1349,7 @@ public sealed partial class Timeline : UserControl
         SetNotch(inNotch, keyX);
         if (result.Value.Index != _selected) { _selected = result.Value.Index; SelectionChanged?.Invoke(); }
         Refresh();
-        if (keyChanged) DragMoved?.Invoke(t, false);
+        if (keyChanged || hold < 0) DragMoved?.Invoke(hold < 0 ? TimeAt(drawX) : t, false);
         ShowHover(ClampX(_dragVisX), t);
     }
 
@@ -1391,6 +1392,8 @@ public sealed partial class Timeline : UserControl
             }
             else _dragSnap = double.NaN;
             if (commit) _plan.EndGesture(); else { _dragSnap = double.NaN; _plan.CancelGesture(); _selected = Math.Clamp(original, 0, Math.Max(0, _plan.PieceCount - 1)); }
+            // Resolve any scan deferred during the drag before choosing the final picture.
+            EdgeCommitted?.Invoke();
             Refresh(); SelectionChanged?.Invoke();
             var piece = _plan.Pieces[SelectedIndex];
             DragEnded?.Invoke(commit ? (_dragStart ? piece.Start : piece.End) : _scrubOrigin);
@@ -1414,10 +1417,19 @@ public sealed partial class Timeline : UserControl
     /// Test only (SCREENBOXTRIM_TEST_SNAP=1): drags the selected section's end handle through the snap places, once with
     /// snapping on and once off, without a pointer, and reports what held and where. The cut is undone afterwards.
     /// </summary>
+    internal void TestScrubStart(double time)
+    {
+        _scrubbing = true;
+        _scrubTime = time;
+        DragStarted?.Invoke();
+        DragMoved?.Invoke(time, false);
+    }
+    internal void TestScrubEnd() => EndDrag(true);
+
     public List<string> RunSnapTest()
     {
         var log = new List<string>();
-        if (!_editing || _plan == null || !_plan.HasKeyframes || _canvas.ActualWidth < 2) { log.Add("not ready"); return log; }
+        if (!_editing || _plan == null || _canvas.ActualWidth < 2) { log.Add("not ready"); return log; }
         ShowHover(ClampX(XOf(_time)), _time, preview: false);
         if (_hoverBox.Visibility != Visibility.Collapsed || ToolTipService.GetToolTip(this) != null
             || ToolTipService.GetToolTip(_startHandle) != null || ToolTipService.GetToolTip(_endHandle) != null)
@@ -1467,7 +1479,7 @@ public sealed partial class Timeline : UserControl
 
     public bool HandleHandleKey(KeyRoutedEventArgs e)
     {
-        if (!_editing || _plan == null || !_plan.HasKeyframes || XamlRoot == null) return false;
+        if (!_editing || _plan == null || XamlRoot == null) return false;
         var focus = FocusManager.GetFocusedElement(XamlRoot);
         bool start = ReferenceEquals(focus, _startHandle);
         if (!start && !ReferenceEquals(focus, _endHandle)) return false;

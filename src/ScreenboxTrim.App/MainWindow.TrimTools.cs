@@ -10,8 +10,6 @@ namespace ScreenboxTrim;
 public sealed partial class MainWindow
 {
     private bool _settingZoom;
-    private double _markWhenReady = -1;
-    private bool _markStartWhenReady;
 
     private void WireTrimTools()
     {
@@ -64,20 +62,19 @@ public sealed partial class MainWindow
     /// <summary>
     /// I or O: the section under the playhead starts (I) or ends (O) here, on the nearest cut point, like dragging its
     /// handle there. Over a removed part, the kept section next to it grows to meet the playhead instead. Opens Trim first
-    /// if needed; if the cut points are still loading, it happens as soon as they are ready.
+    /// if needed.
     /// </summary>
     private async void MarkAtPlayhead(bool start)
     {
         if (_path == null || _saving || _isAudio || IsUrl(_path)) return;
         double seconds = _currentSec;
         if (!_editing && !await RequestEditAsync(animate: true)) return;
-        if (!_keysReady) { _markWhenReady = seconds; _markStartWhenReady = start; return; }
         DoMark(start, seconds);
     }
 
     private void DoMark(bool start, double seconds)
     {
-        if (_plan == null || !_keysReady || SeekBar.IsDragging) return;
+        if (_plan == null || SeekBar.IsDragging) return;
         var pieces = _plan.Pieces;
         int idx = _plan.IndexAt(seconds);
         if (!pieces[idx].Keep)
@@ -98,12 +95,4 @@ public sealed partial class MainWindow
         ShowOsd((start ? "Start at " : "End at ") + MediaFolder.FormatTime(result.Value.Time));
     }
 
-    /// <summary>Runs a mark that waited for the cut points (LoadKeyframesAsync).</summary>
-    private void RunWaitingMark()
-    {
-        if (_markWhenReady < 0) return;
-        double at = _markWhenReady;
-        _markWhenReady = -1;
-        DoMark(_markStartWhenReady, at);
-    }
 }

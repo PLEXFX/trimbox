@@ -55,6 +55,7 @@ public sealed partial class MainWindow
     private long _anyPictureStamp;
     private bool _scrubActive, _scrubResume, _scrubMoved;
     private long _scrubMoveStamp, _scrubStartStamp;
+    private double _dragVelocity, _dragLastPosition;
     private int _statJumps, _statKey, _statExact, _statPictures;
     private double _statWaitSum, _statWaitMax;
 
@@ -81,7 +82,13 @@ public sealed partial class MainWindow
         _seekTimer.Tick += (_, _) => PumpSeek();
         SeekBar.DragStarted += BeginScrub;
         SeekBar.DragMoved += ScrubTo;
-        SeekBar.DragEnded += EndScrub;
+        SeekBar.EdgeCommitted += ApplyScannedKeys;
+        SeekBar.DragEnded += seconds =>
+        {
+            ApplyScannedKeys();
+            EndScrub(seconds);
+            UpdateEditUi();
+        };
     }
 
     private double ClampSeek(double seconds) => Math.Clamp(seconds, 0, Math.Max(0, CurrentLength - 0.05));
@@ -169,6 +176,8 @@ public sealed partial class MainWindow
             if (_scrubResume) PauseHere(jumpNow: false);
         }
         _seekKeyMs = -1;
+        _dragVelocity = 0;
+        _dragLastPosition = _currentSec;
         _scrubStartStamp = _scrubMoveStamp = Stopwatch.GetTimestamp();
         _statJumps = _statKey = _statExact = _statPictures = 0;
         _statWaitSum = _statWaitMax = 0;
@@ -183,7 +192,12 @@ public sealed partial class MainWindow
         seconds = ClampSeek(seconds);
         _seekWanted = seconds; _seekWantedExact = exact;
         if (!exact) _scrubMoved = true;
-        _scrubMoveStamp = Stopwatch.GetTimestamp();
+        long now = Stopwatch.GetTimestamp();
+        double gap = Ms(_scrubMoveStamp, now);
+        if (exact || gap >= RestMs) _dragVelocity = 0;
+        else _dragVelocity = 0.65 * _dragVelocity + 0.35 * (seconds - _dragLastPosition) * 1000 / Math.Max(4, gap);
+        _dragLastPosition = seconds;
+        _scrubMoveStamp = now;
         _lastUserSeek = DateTime.UtcNow;
         ShowPosition(seconds);
         PumpSeek();
@@ -303,7 +317,15 @@ public sealed partial class MainWindow
         {
             long keyMs = KeyMs(_seekWanted);
             bool resting = Ms(_scrubMoveStamp, now) >= RestMs;
-            if (!resting && keyMs != _seekKeyMs) { ms = keyMs; exact = false; }
+            // Avoid jumping to a future keyframe and then decoding backwards as
+            // the mouse keeps moving forward. Slow drags follow exact frames.
+            bool fast = Math.Abs(_dragVelocity) >= 5;
+            bool ahead = _dragVelocity > 0 ? keyMs > ms : keyMs < ms;
+            if (!resting && fast && (keyMs != _seekKeyMs || (ahead && !_seekSentExact)))
+            {
+                ms = keyMs;
+                exact = false;
+            }
         }
 
         // Already there: nothing to send
@@ -324,7 +346,11 @@ public sealed partial class MainWindow
                 // Jumps that are not expected to announce a picture, and videos that have stopped announcing
                 // them, get a short fixed time instead.
                 double limit = !_seekSentAnnounced || _seekMisses >= 2 ? BlindGapMs : _seekSentExact ? ExactWaitMs : KeyWaitMs;
-                bool replace = scrub && _seekSentExact && !exact && sinceSend >= MinGapMs;
+                // Bound stale waits during continuous motion, including before indexing.
+                // Keep the one-slot target and the precise final seek on release.
+                bool movedOn = _scrubMoved && Math.Abs(ms - _seekLastMs) >= 400;
+                bool replace = scrub && !_isAudio && ((_seekSentExact && !exact && sinceSend >= MinGapMs)
+                    || (movedOn && sinceSend >= BlindGapMs));
                 if (sinceSend < limit && !replace) { StartSeekTimer(); return; }
                 if (!replace && _seekSentAnnounced) _seekMisses++;
             }

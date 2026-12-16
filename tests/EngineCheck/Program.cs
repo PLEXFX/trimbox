@@ -7,6 +7,19 @@ bool diagnosticsOnly = args.Length > 0 && args[0] == "diagnostics";
 var tools = logicOnly || diagnosticsOnly ? null! : MediaTools.Locate(args[0]);
 var work = logicOnly ? "" : args[1];
 
+if (args.Length >= 3 && args[2] == "matrix")
+{
+    foreach (int length in new[]{15,30,60})
+    {
+        var input = Path.Combine(work, $"{length}.mp4");
+        var result = await new Saver(tools).RunAsync(new SaveRequest(input, SaveKind.Compress, Social:true), null, null, CancellationToken.None);
+        var o = await tools.ProbeAsync(result.NewPath);
+        Console.WriteLine($"{length}s {o.Width}x{o.Height} {o.FrameRate:F3}fps {o.SizeBytes} bytes {o.Duration:F3}s {result.NewPath}");
+        if (o.SizeBytes >= 20_000_000 || !o.HasAudio || Math.Abs(o.Duration-length)>0.5) return 1;
+    }
+    return 0;
+}
+
 // Social preset checks: EngineCheck <tools> <work> social
 if (args.Length >= 3 && args[2] == "social")
 {
@@ -43,8 +56,8 @@ if (args.Length >= 3 && args[2] == "social")
     void CheckSocial(SwapResult result, MediaInfo output, double duration)
     {
         if (result.Mode != SaveMode.Copy || !Path.GetExtension(result.NewPath).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
-            output.VideoCodec != sourceInfo.VideoCodec || output.Width != sourceInfo.Width || output.Height != sourceInfo.Height || !output.HasAudio ||
-            Math.Abs(output.FrameRate - 30) > 0.01 || Math.Abs(output.Duration - duration) > 1 ||
+            output.VideoCodec != sourceInfo.VideoCodec || output.Width > sourceInfo.Width || output.Height > sourceInfo.Height || !output.HasAudio ||
+            output.FrameRate <= 0 || output.FrameRate > 60.01 || Math.Abs(output.Duration - duration) > 1 ||
             output.SizeBytes <= 0 || output.SizeBytes >= MediaTools.SocialMaxBytes)
             throw new InvalidDataException($"Unexpected Social export: {output}");
     }
@@ -82,6 +95,26 @@ if (args.Length >= 4 && args[2] == "real")
 }
 var src = Path.Combine(work, "src.mp4");
 int failures = 0;
+var high = new MediaInfo(15, 2560, 1440, "h264", 1, FrameRate:120);
+Check("short gameplay", MediaTools.SocialFormat(high, 10000000) == (1920,1080,60d));
+Check("medium gameplay", MediaTools.SocialFormat(high, 4900000) == (1280,720,60d));
+Check("long gameplay", MediaTools.SocialFormat(high, 2400000) == (1280,720,30d));
+Check("keep small 24 fps", MediaTools.SocialFormat(high with {Width=640, Height=360, FrameRate=24}, 10000000) == (640,360,24d));
+var collision = new CutPlan(20);
+collision.Split(3.8); collision.Split(4.1); collision.ToggleKeep(1);
+collision.SetKeyframes(new double[]{0,4,8});
+Check("overlapping early cuts block export without losing sections", !collision.Verified && collision.PieceCount == 3 && !collision.Pieces[1].Keep);
+var early = new CutPlan(20);
+early.BeginGesture();
+early.MovePieceEdgeLive(0, true, 3.8);
+early.EndGesture();
+early.Split(9.7);
+early.SetKeyframes(new double[]{0,2,4,6,8,10,12,14,16,18});
+Check("early boundaries verified", early.Cuts.SequenceEqual(new double[]{4,10}));
+early.Undo();
+Check("undo preserves verified boundary", early.Cuts.SequenceEqual(new double[]{4}));
+early.Redo();
+Check("redo preserves verified boundaries", early.Cuts.SequenceEqual(new double[]{4,10}));
 void Check(string name, bool ok, string detail = "")
 {
     Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  {name}  {detail}");

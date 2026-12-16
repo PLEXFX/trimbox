@@ -145,15 +145,14 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Moves a whole number of frames and holds the video still (like the . and , keys). One frame forward uses the
+    /// Jumps a whole number of frames without changing playback state. One frame forward while paused uses the
     /// player's own step; the rest jump to the middle of the target frame so the picture shown is that frame.
     /// </summary>
     private void StepFrames(int frames)
     {
         if (_mp == null || _path == null || _scrubActive || frames == 0) return;
         ShowOsd((frames > 0 ? "+" : "-") + Math.Abs(frames) + (Math.Abs(frames) == 1 ? " frame" : " frames"));
-        if (frames == 1) { FrameStep(1); return; }
-        if (_mp.IsPlaying) PauseForJump();
+        if (frames == 1 && !_opening && !_ended && !_mp.IsPlaying) { FrameStep(1); return; }
         double fps = Fps();
         SeekToSeconds((Math.Floor(_currentSec * fps + 0.0001) + frames + 0.5) / fps);
     }

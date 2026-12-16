@@ -268,7 +268,27 @@ public sealed class MediaTools
 
     public const long SocialMaxBytes = 20_000_000;
 
-    /// <summary>Encode a separate 30 fps copy without changing the video codec or container.</summary>
+    // Prefer motion at 720p or better. Below that budget, spend bits on detail.
+    // Scale by pixel area so ultrawide and portrait sources keep their shape.
+    public static (int Width, int Height, double Fps) SocialFormat(MediaInfo info, long rate)
+    {
+        int w = info.Width, h = info.Height;
+        if (w < 2 || h < 2) throw new InvalidDataException("Cannot read video dimensions.");
+        double pixels = (double)w * h;
+        double fps = info.FrameRate > 0 && double.IsFinite(info.FrameRate) ? Math.Min(info.FrameRate, 60) : 30;
+        const double bitsPerPixel = 0.065;
+        if (rate < Math.Min(pixels, 1280 * 720) * fps * bitsPerPixel)
+            fps = Math.Min(fps, 30);
+        double budget = rate / (fps * bitsPerPixel);
+        double area = budget >= pixels && pixels <= 1920 * 1080 ? pixels :
+            budget >= 1920 * 1080 ? 1920 * 1080 : budget >= 1280 * 720 ? 1280 * 720 :
+            budget >= 960 * 540 ? 960 * 540 : budget >= 640 * 360 ? 640 * 360 : 426 * 240;
+        double factor = Math.Min(1, Math.Sqrt(area / pixels));
+        int Even(int value) => Math.Max(2, (int)Math.Round(value * factor / 2) * 2);
+        return (Even(w), Even(h), fps);
+    }
+
+    /// <summary>Encode a separate size-limited copy in the source codec and container.</summary>
     public async Task CompressSocialAsync(string source, string output, MediaInfo info, bool hardware,
         IProgress<double>? progress, CancellationToken ct)
     {
@@ -286,14 +306,21 @@ public sealed class MediaTools
         for (int attempt = 0; attempt < 2; attempt++)
         {
             if (rate < 40_000)
-                throw new InvalidDataException("This video is too long to fit under 20 MB at 30 FPS. Try a shorter cut.");
+                throw new InvalidDataException("This video is too long to fit under 20 MB. Try a shorter cut.");
+            var format = SocialFormat(info, rate);
+            string fps = format.Fps.ToString("0.######", CultureInfo.InvariantCulture);
+            string filter = $"fps={fps}";
+            if (format.Width != info.Width || format.Height != info.Height)
+                filter += $",scale={format.Width}:{format.Height}:flags=lanczos";
             async Task EncodeAsync(bool gpu)
             {
                 var args = new List<string> { "-y", "-i", source, "-map", "0:v:0", "-map", "0:a:0?",
-                    "-vf", "fps=30", "-c:v", gpu ? encoders.Item1 : encoders.Item2,
+                    "-vf", filter, "-c:v", gpu ? encoders.Item1 : encoders.Item2,
                     "-b:v", rate.ToString(CultureInfo.InvariantCulture),
                     "-c:a", "aac", "-b:a", audioRate.ToString(CultureInfo.InvariantCulture) };
-                if (gpu) args.AddRange(new[] { "-preset", "p4", "-rc", "vbr" });
+                if (gpu) args.AddRange(new[] { "-preset", "p5", "-rc", "vbr",
+                    "-maxrate", (rate * 12 / 10).ToString(CultureInfo.InvariantCulture),
+                    "-bufsize", rate.ToString(CultureInfo.InvariantCulture) });
                 else if (info.VideoCodec == "av1") args.AddRange(new[] { "-preset", "10" });
                 else args.AddRange(new[] { "-preset", "fast" });
                 if (Path.GetExtension(output).ToLowerInvariant() is ".mp4" or ".mov" or ".m4v")
@@ -310,7 +337,8 @@ public sealed class MediaTools
             }
             long actual = new FileInfo(output).Length;
             if (actual < SocialMaxBytes) return;
-            rate = (long)(rate * (18_000_000d / actual));
+            double soundBytes = info.HasAudio ? audioRate * info.Duration / 8 : 0;
+            rate = (long)(rate * Math.Max(0, 18_000_000d - soundBytes) / Math.Max(1, actual - soundBytes));
         }
         throw new InvalidDataException("The export could not fit under 20 MB. Try a shorter cut.");
     }

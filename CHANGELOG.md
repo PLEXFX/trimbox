@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.8-beta1 (2026-12-16)
+
+- Move Trim handles and split clips while cut points are being checked. Saving waits for verified boundaries.
+- Scrubbing follows the latest pointer position and restores editing controls after a drag.
+- Frame-based arrow skips keep playing videos playing and paused videos paused.
+- Social copies adjust resolution and frame rate up to 60 FPS to stay under 20 MB.
+
 ## 0.4.7-beta1 (2026-12-14)
 
 - Trim hides the instruction tooltip and floating timestamps around the playhead and handles. Frame previews are still available.

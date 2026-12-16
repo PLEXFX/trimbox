@@ -941,7 +941,7 @@
                                         <!-- Two lines are always reserved, so the panel never changes height when the text arrives -->
                                         <TextBlock x:Name="EstimateSub" Grid.Row="2" MinHeight="32" MaxLines="2" TextTrimming="CharacterEllipsis" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                                     </Grid>
-                                    <TextBlock x:Name="CompressSocialSummary" Text="Under 20 MB · 30 FPS" Visibility="Collapsed"
+                                    <TextBlock x:Name="CompressSocialSummary" Text="Under 20 MB · Up to 60 FPS" Visibility="Collapsed"
                                                Style="{StaticResource BodyStrongTextBlockStyle}" />
                                     <TextBlock x:Name="CompressNote" MinHeight="32" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
                                                Text="Replaces the original. The old file goes to the Recycle Bin." />

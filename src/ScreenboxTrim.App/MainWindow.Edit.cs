@@ -309,14 +309,13 @@ public sealed partial class MainWindow
             PreloadKeyframes(path, delayMs: 0);
             bool ready = _keyTask.IsCompletedSuccessfully;
             App.Event("keyframes.editor", "readyOnOpen=" + ready);
+            if (_earlyGate != null) await _earlyGate.Task;
+            if (_plan != plan) return;
             var keys = await _keyTask;
             if (_plan != plan) return;
             if (keys.Count == 0) throw new InvalidOperationException("No keyframes found.");
             _keys = keys;
-            _keysReady = true;
-            plan.SetKeyframes(keys);
-            if (_splitWhenReady >= 0) { double at = _splitWhenReady; _splitWhenReady = -1; UpdateEditUi(); DoSplitAt(at); }
-            RunWaitingMark();
+            ApplyScannedKeys();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -325,6 +324,14 @@ public sealed partial class MainWindow
             if (_plan == plan) ShowToast("Could not find the cut points in this video, so it cannot be cut.", seconds: 6);
         }
         UpdateEditUi();
+    }
+
+    private void ApplyScannedKeys()
+    {
+        if (_plan == null || _keysReady || _keys == null || SeekBar.IsDragging) return;
+        _keysReady = true;
+        _plan.SetKeyframes(_keys);
+        if (!_plan.Verified) ShowToast("Two cuts are too close to a boundary. Move or undo a cut before saving.");
     }
 
     private async Task ExitEditAsync(bool animate = false)
@@ -363,8 +370,6 @@ public sealed partial class MainWindow
     private void DiscardEditState()
     {
         App.Event("edit.close", "Discard editor state");
-        _splitWhenReady = -1;
-        _markWhenReady = -1;
         _editing = false;
         if (_plan != null) _plan.Changed -= OnPlanChanged;
         _plan = null;
@@ -392,21 +397,24 @@ public sealed partial class MainWindow
         bool kept = pieces[idx].Keep;
         App.Context($"editing; seconds={_currentSec:0.000}; section={idx}; pieces={pieces.Count}; start={pieces[idx].Start:0.000}; end={pieces[idx].End:0.000}; dragging={SeekBar.IsDragging}");
 
-        SplitButton.IsEnabled = _keysReady && !SeekBar.IsDragging;
+        SplitButton.IsEnabled = !SeekBar.IsDragging;
         RemoveLabel.Text = kept ? "Remove" : "Keep";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(RemoveButton, kept ? "Remove selected section" : "Keep selected section");
         ToolTipService.SetToolTip(RemoveButton, kept ? "Remove selected section (Delete)" : "Keep selected section (Delete)");
         RemoveIcon.Glyph = kept ? "" : "";
-        RemoveButton.IsEnabled = _keysReady && (!kept || plan.KeptCount > 1);
+        RemoveButton.IsEnabled = !SeekBar.IsDragging && (!kept || plan.KeptCount > 1);
         JoinButton.IsEnabled = plan.PieceCount > 1;
         UndoButton.IsEnabled = plan.CanUndo;
         RedoButton.IsEnabled = plan.CanRedo;
         ResetButton.IsEnabled = plan.PieceCount > 1 || !plan.IsUnchanged;
-        SaveCutButton.IsEnabled = SaveChoiceButton.IsEnabled = _keysReady && !plan.IsUnchanged;
+        SaveCutButton.IsEnabled = SaveChoiceButton.IsEnabled = plan.Verified && !SeekBar.IsDragging && !plan.IsUnchanged;
 
-        // No "loading" message: in the rare case the cut points are not ready yet, the tools simply wait a moment
+        if (_compressOpen && _compressCut && !_compressModeAnimating)
+            CompressStart.IsEnabled = plan.Verified && !SeekBar.IsDragging;
         if (!_keysReady)
-            SetSummary(0, "");
+            SetSummary(1, _keyTask is { IsCompleted: true } && _keys == null ? "Cut points unavailable" : "Checking cut points…");
+        else if (!SeekBar.IsDragging && !plan.Verified)
+            SetSummary(1, "Move or undo overlapping cuts");
         else if (plan.PieceCount == 1)
             SetSummary(0, "");
         else
@@ -434,15 +442,12 @@ public sealed partial class MainWindow
         });
     }
 
-    private double _splitWhenReady = -1;
-
-    /// <summary>C: cut at the playhead. Opens the editor first if needed; if the cut points are still loading, the cut happens as soon as they are ready.</summary>
+    /// <summary>C: cut at the playhead. Opens the editor first if needed.</summary>
     private async void CutAtPlayhead()
     {
         if (_path == null || _saving || _isAudio) return;
         double seconds = _currentSec;
         if (!_editing && !await RequestEditAsync()) return;
-        if (!_keysReady) { _splitWhenReady = seconds; return; }
         DoSplitAt(seconds);
     }
 
@@ -450,7 +455,7 @@ public sealed partial class MainWindow
 
     private void DoSplitAt(double seconds)
     {
-        if (_plan == null || !_keysReady || SeekBar.IsDragging) return;
+        if (_plan == null || SeekBar.IsDragging) return;
         App.Event("edit.split", "seconds=" + seconds.ToString("0.000"));
         var t = _plan.Split(seconds);
         if (t == null)
@@ -465,7 +470,7 @@ public sealed partial class MainWindow
 
     private void DoToggleKeep()
     {
-        if (_plan == null || !_keysReady || SeekBar.IsDragging) return;
+        if (_plan == null || SeekBar.IsDragging) return;
         int idx = SeekBar.SelectedIndex;
         var p = _plan.Pieces[idx];
         if (p.Keep && _plan.KeptCount <= 1) { ShowToast("Keep at least one piece."); return; }
@@ -546,7 +551,7 @@ public sealed partial class MainWindow
         _compressOpen = true;
         _compressCut = CutPending;
         CompressButton.IsChecked = true;
-        CompressStart.IsEnabled = !_compressCut || _keysReady;
+        CompressStart.IsEnabled = !_compressCut || _plan?.Verified == true;
         CompressTitle.Text = _compressCut ? "Save cut and compress" : "Compress video";
         try { CompressNow.Text = _path != null ? "Now " + MediaFolder.FormatSize(new FileInfo(_path).Length) : ""; } catch { CompressNow.Text = ""; }
         // Setting the slider here is not a move by Thomas, so it must not trigger a second estimate
@@ -567,7 +572,7 @@ public sealed partial class MainWindow
         CompressModeViewport.Clip = null;
         CompressModeContent.Opacity = 1;
         CompressModeContent.IsHitTestVisible = true;
-        CompressStart.IsEnabled = !_compressCut || _keysReady;
+        CompressStart.IsEnabled = !_compressCut || _plan?.Verified == true;
     }
 
     private void SwitchCompressMode()
@@ -757,6 +762,8 @@ public sealed partial class MainWindow
             }
         }
 
+        // Recheck after any asynchronous hardware detection or confirmation.
+        if (kind != SaveKind.Compress && (_plan?.Verified != true || _plan.IsUnchanged || SeekBar.IsDragging)) return;
         var request = new SaveRequest(_path, kind,
             kind != SaveKind.Compress ? _plan.KeptRanges() : null, _settings.CompressQuality, _hardware, mode, Social: social);
         var keys = _keys;
