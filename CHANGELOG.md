@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.9-beta1 (2026-12-16)
+
+- Trimbox checks for updates in the background on a fresh launch, respecting GitHub rate limits.
+- Automatic updates download quietly and install when you quit, without restarting the app.
+- Choose Automatic, Download only, Manual, or Off. Existing update preferences are preserved.
+- The next launch shows the installed version and a What's new action for that release.
+
 ## 0.4.8-beta1 (2026-12-16)
 
 - Move Trim handles and split clips while cut points are being checked. Saving waits for verified boundaries.

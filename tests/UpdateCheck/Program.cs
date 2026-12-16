@@ -18,6 +18,14 @@ async Task Reject<T>(Func<Task> action, string label) where T : Exception
     throw new Exception(label);
 }
 
+foreach (var mode in new[] { UpdatePolicy.Automatic, UpdatePolicy.DownloadOnly, UpdatePolicy.Manual, UpdatePolicy.Off })
+{
+    Check(UpdatePolicy.CanCheck(mode, false) == (mode is 1 or 2), "background checks for mode " + mode);
+    Check(UpdatePolicy.CanCheck(mode, true) == (mode != 3), "manual checks for mode " + mode);
+    Check(UpdatePolicy.CanApply(mode, false) == (mode == 2), "silent install for mode " + mode);
+    Check(UpdatePolicy.CanApply(mode, true) == (mode != 3), "manual install for mode " + mode);
+}
+
 var now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
 var due = now.AddHours(4);
 Check(UpdatePolicy.Next(false, due, default) == due, "recurring automatic check respects saved cadence");

@@ -87,7 +87,7 @@ public sealed class Settings
     public bool DefaultPlayerNoticeDismissed { get; set; }
     /// <summary>Crash reports (Telemetry.cs). Null = not asked yet, so it stays off.</summary>
     public bool? ShareReports { get; set; }
-    public int UpdateMode { get; set; } = 2;
+    public int UpdateMode { get; set; } = UpdatePolicy.Automatic;
     public DateTimeOffset NextUpdateCheckUtc { get; set; }
     public DateTimeOffset UpdateLimitedUntilUtc { get; set; }
     public string LatestUpdateNotes { get; set; }

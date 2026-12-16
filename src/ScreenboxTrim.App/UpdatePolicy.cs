@@ -8,6 +8,10 @@ namespace ScreenboxTrim;
 
 internal static class UpdatePolicy
 {
+    internal const int Manual = 0, DownloadOnly = 1, Automatic = 2, Off = 3;
+    internal static bool CanCheck(int mode, bool manual) => mode != Off && (manual || mode is DownloadOnly or Automatic);
+    internal static bool CanApply(int mode, bool restart) => mode != Off && (restart || mode == Automatic);
+
     internal static readonly TimeSpan Normal = TimeSpan.FromHours(4);
     internal static readonly TimeSpan Failed = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan MaximumRetry = TimeSpan.FromHours(24);

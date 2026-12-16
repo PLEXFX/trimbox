@@ -512,9 +512,10 @@
                                         <TextBlock x:Name="UpdateModeDescription" Style="{StaticResource SettingDescription}" />
                                     </StackPanel>
                                     <ComboBox x:Name="UpdateModePicker" Grid.Column="2" MinWidth="220" VerticalAlignment="Center" AutomationProperties.Name="Automatic updates">
-                                        <ComboBoxItem Content="Off" />
-                                        <ComboBoxItem Content="Download, then I choose when" />
-                                        <ComboBoxItem Content="Download and install when I quit" />
+                                        <ComboBoxItem Content="Manual" />
+                                        <ComboBoxItem Content="Download only" />
+                                        <ComboBoxItem Content="Automatic (recommended)" />
+                            <ComboBoxItem Content="Off" />
                                     </ComboBox>
                                 </Grid>
 

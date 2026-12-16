@@ -51,17 +51,21 @@ public sealed partial class MainWindow
                 SaveSettingsSoon();
             }
         }
-        UpdateModePicker.SelectedIndex = Math.Clamp(_settings.UpdateMode, 0, 2);
+        UpdateModePicker.SelectedIndex = Math.Clamp(_settings.UpdateMode, 0, 3);
         UpdateModePicker.IsEnabled = _updater.IsInstalled;
-        UpdateCheckButton.IsEnabled = _updater.IsInstalled;
+        UpdateCheckButton.IsEnabled = _updater.IsInstalled && _settings.UpdateMode != UpdatePolicy.Off;
         ShowUpdateModeText();
         UpdateStatusText.Text = _updater.IsInstalled
-            ? (_settings.UpdateMode == 0 ? "Automatic checks are off. Check by hand any time." : "Checks for a new version in the background.")
+            ? (_settings.UpdateMode == UpdatePolicy.Off ? "Updates are disabled." : _settings.UpdateMode == UpdatePolicy.Manual ? "Check for updates by hand any time." : "Checks for a new version in the background.")
             : "Updates work in the installed app. This copy runs from a folder.";
         UpdateModePicker.SelectionChanged += (_, _) =>
         {
             if (UpdateModePicker.SelectedIndex < 0) return;
             _settings.UpdateMode = UpdateModePicker.SelectedIndex;
+            if (_settings.UpdateMode == UpdatePolicy.Off)
+                ShowUpdateCard("Updates are disabled.", "Check for updates", enabled: false);
+            else if (_verifiedUpdate is { } ready) SetUpdateReady(ready);
+            else ShowUpdateCard("Ready to check for updates.", "Check for updates", enabled: true);
             ShowUpdateModeText();
             SaveSettingsSoon();
         };
@@ -95,7 +99,8 @@ public sealed partial class MainWindow
                 _settings.VerifiedUpdateSha256 = null;
                 _settings.VerifiedUpdateFileName = null;
                 SaveSettingsSoon();
-                ShowToast($"Updated to {version}.", "What's new", ShowUpdateNotesAsync);
+                var installedNotes = _settings.LatestUpdateNotes;
+                ShowToast($"Updated to {version}.", "What's new", () => ShowInstalledUpdateNotesAsync(version, installedNotes), seconds: 10);
             }
 
             if (_verifiedUpdate == null && !_updateBusy) await CheckUpdatesAsync(startup: startup);
@@ -144,7 +149,8 @@ public sealed partial class MainWindow
 
     private void ShowUpdateModeText() => UpdateModeDescription.Text = _settings.UpdateMode switch
     {
-        0 => "Trimbox never checks by itself. Use Check for updates above.",
+        UpdatePolicy.Off => "Trimbox does not check for, download, or install updates.",
+        UpdatePolicy.Manual => "Use Check for updates to download an update when you choose.",
         1 => "Trimbox downloads new versions in the background. Restart to update when you are ready.",
         _ => "Trimbox downloads new versions in the background and installs them when you close it.",
     };
@@ -164,7 +170,7 @@ public sealed partial class MainWindow
 
     private async Task RestartForUpdateAsync(VelopackAsset ready)
     {
-        if (_updateBusy || _closing) return;
+        if (_updateBusy || _closing || _settings.UpdateMode == UpdatePolicy.Off) return;
         if (!CanApplyUpdate())
         {
             SwapText(UpdateStatusText, _saving
@@ -174,6 +180,7 @@ public sealed partial class MainWindow
         }
 
         _updateBusy = true;
+        UpdateModePicker.IsEnabled = false;
         try
         {
             ShowUpdateCard("Verifying the downloaded update.", "Verifying", enabled: false, percent: -2);
@@ -206,17 +213,18 @@ public sealed partial class MainWindow
             SaveSettingsSoon();
             ShowUpdateCard("Could not verify the downloaded update. Check again before restarting.", "Check again", enabled: true);
         }
-        finally { _updateBusy = false; }
+        finally { _updateBusy = false; UpdateModePicker.IsEnabled = !_closing; }
     }
 
     private async Task CheckUpdatesAsync(bool manual = false, bool startup = false)
     {
-        if (_closing || _updateBusy || !_updater.IsInstalled || _verifiedUpdate != null) return;
+        if (_closing || _updateBusy || !_updater.IsInstalled || _verifiedUpdate != null || _settings.UpdateMode == UpdatePolicy.Off) return;
         _updateBusy = true;
+        UpdateModePicker.IsEnabled = false;
         try
         {
             await RestoreVerifiedUpdateAsync();
-            if (_closing || _verifiedUpdate != null || (!manual && _settings.UpdateMode == 0)) return;
+            if (_closing || _verifiedUpdate != null || !UpdatePolicy.CanCheck(_settings.UpdateMode, manual)) return;
             if (!_localFeed)
             {
                 var now = DateTimeOffset.UtcNow;
@@ -249,7 +257,7 @@ public sealed partial class MainWindow
             if (string.IsNullOrWhiteSpace(release.SHA256) || release.SHA256.Length != 64 || !release.SHA256.All(Uri.IsHexDigit))
                 throw new InvalidDataException("The release is missing a SHA-256 checksum.");
 
-            if (_announcedUpdateVersions.Add(release.Version.ToString()))
+            if (_settings.UpdateMode != UpdatePolicy.Automatic && _announcedUpdateVersions.Add(release.Version.ToString()))
                 ShowToast("New update available", seconds: 2.5);
 
             ShowUpdateCard($"Downloading Trimbox {release.Version}.", "Downloading", enabled: false, percent: 0);
@@ -287,7 +295,8 @@ public sealed partial class MainWindow
         finally
         {
             _updateBusy = false;
-            if (!_closing && _startupUpdateTickElapsed && !_localFeed && _updateTimer != null && _settings.UpdateMode != 0)
+            UpdateModePicker.IsEnabled = !_closing;
+            if (!_closing && _startupUpdateTickElapsed && !_localFeed && _updateTimer != null && UpdatePolicy.CanCheck(_settings.UpdateMode, manual: false))
             {
                 var wait = UpdatePolicy.Next(false, _settings.NextUpdateCheckUtc, _settings.UpdateLimitedUntilUtc) - DateTimeOffset.UtcNow;
                 _updateTimer.Interval = wait <= TimeSpan.Zero ? UpdatePolicy.Failed
@@ -344,19 +353,34 @@ public sealed partial class MainWindow
         ShowUpdateCard($"Trimbox {release.Version} is ready. Restart when you finish editing.", "Restart to update", enabled: true, accent: true);
     }
 
-    private async Task ShowUpdateNotesAsync()
+    private async Task ShowInstalledUpdateNotesAsync(string version, string notes)
     {
-        if (string.IsNullOrWhiteSpace(_settings.LatestUpdateNotes) || Root.XamlRoot == null) return;
+        if (string.IsNullOrWhiteSpace(notes) && !_localFeed)
+        {
+            var releaseUrl = new Uri("https://github.com/PLEXFX/trimbox/releases/tag/v" + Uri.EscapeDataString(version));
+            try { if (await Launcher.LaunchUriAsync(releaseUrl)) return; }
+            catch (Exception ex) { App.Log("open update notes", ex); }
+        }
+        await ShowUpdateNotesDialogAsync(notes ?? "", $"What's new in Trimbox {version}");
+    }
+
+    private Task ShowUpdateNotesAsync() => string.IsNullOrWhiteSpace(_settings.LatestUpdateNotes)
+        ? Task.CompletedTask
+        : ShowUpdateNotesDialogAsync(_settings.LatestUpdateNotes, "What's new");
+
+    private async Task ShowUpdateNotesDialogAsync(string notes, string title)
+    {
+        if (Root.XamlRoot == null) return;
         var dialog = new ContentDialog
         {
-            XamlRoot = Root.XamlRoot, Title = "What's new", CloseButtonText = "Close",
+            XamlRoot = Root.XamlRoot, Title = title, CloseButtonText = "Close",
             DefaultButton = ContentDialogButton.Close,
             RequestedTheme = ElementTheme.Dark,
             Content = new ScrollViewer
             {
                 MaxHeight = 380,
                 Padding = new Thickness(0, 0, 12, 0),
-                Content = BuildNotesView(_settings.LatestUpdateNotes),
+                Content = BuildNotesView(notes),
             }
         };
         await ShowLitDialogAsync(dialog);
@@ -420,7 +444,7 @@ public sealed partial class MainWindow
         try
         {
             if (_updater == null || !_updater.IsInstalled || !CanApplyUpdate()
-                || (!_restartForUpdate && _settings.UpdateMode != 2)) return;
+                || !UpdatePolicy.CanApply(_settings.UpdateMode, _restartForUpdate)) return;
             if (_verifiedUpdate is not { } ready || !HasVerifiedPackage(ready)) return;
             _updater.WaitExitThenApplyUpdates(ready, silent: true, restart: _restartForUpdate);
             App.Event("update.apply_on_exit", $"{ready.Version}; silent=true; restart={_restartForUpdate}");
