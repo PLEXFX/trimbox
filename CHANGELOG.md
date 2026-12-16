@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0-beta1 (2026-12-16)
+
+- Public beta smoke test for updating from Trimbox 0.4.9 beta 1.
+- The version bump lets you verify quiet download, install on exit, and the versioned What's new notice on the next launch.
+- Fixed a misleading message that told users to restart when Automatic updates were already set to install on quit.
+
 ## 0.4.9-beta1 (2026-12-16)
 
 - Trimbox checks for updates in the background on a fresh launch, respecting GitHub rate limits.

@@ -26,6 +26,11 @@ foreach (var mode in new[] { UpdatePolicy.Automatic, UpdatePolicy.DownloadOnly, 
     Check(UpdatePolicy.CanApply(mode, true) == (mode != 3), "manual install for mode " + mode);
 }
 
+Check(UpdatePolicy.ReadyStatus(UpdatePolicy.Automatic, "0.5.0-beta1").Contains("will install when you quit"),
+    "automatic ready card explains installation on quit");
+Check(UpdatePolicy.ReadyStatus(UpdatePolicy.DownloadOnly, "0.5.0-beta1").Contains("Restart"),
+    "download-only ready card still explains manual restart");
+
 var now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
 var due = now.AddHours(4);
 Check(UpdatePolicy.Next(false, due, default) == due, "recurring automatic check respects saved cadence");

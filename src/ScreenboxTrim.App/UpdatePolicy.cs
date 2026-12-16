@@ -12,6 +12,10 @@ internal static class UpdatePolicy
     internal static bool CanCheck(int mode, bool manual) => mode != Off && (manual || mode is DownloadOnly or Automatic);
     internal static bool CanApply(int mode, bool restart) => mode != Off && (restart || mode == Automatic);
 
+    internal static string ReadyStatus(int mode, string version) => mode == Automatic
+        ? $"Trimbox {version} is ready and will install when you quit."
+        : $"Trimbox {version} is ready. Restart when you finish editing.";
+
     internal static readonly TimeSpan Normal = TimeSpan.FromHours(4);
     internal static readonly TimeSpan Failed = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan MaximumRetry = TimeSpan.FromHours(24);

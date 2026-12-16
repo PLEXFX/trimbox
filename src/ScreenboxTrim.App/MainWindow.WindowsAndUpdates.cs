@@ -350,7 +350,8 @@ public sealed partial class MainWindow
     private void SetUpdateReady(VelopackAsset release)
     {
         UpdateNotesButton.Visibility = string.IsNullOrWhiteSpace(_settings.LatestUpdateNotes) ? Visibility.Collapsed : Visibility.Visible;
-        ShowUpdateCard($"Trimbox {release.Version} is ready. Restart when you finish editing.", "Restart to update", enabled: true, accent: true);
+        ShowUpdateCard(UpdatePolicy.ReadyStatus(_settings.UpdateMode, release.Version.ToString()),
+            _settings.UpdateMode == UpdatePolicy.Automatic ? "Restart now" : "Restart to update", enabled: true, accent: true);
     }
 
     private async Task ShowInstalledUpdateNotesAsync(string version, string notes)
