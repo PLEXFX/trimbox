@@ -241,6 +241,8 @@ public sealed partial class MainWindow
         _opening = false;
         _waitingPlayback = null;
         _path = null;
+        _tick.Stop();
+        HookFrames(false);
         RefreshPlayingSong();
         UpdateMediaStatus();
         _info = null;
@@ -253,6 +255,7 @@ public sealed partial class MainWindow
         HideToast();
         _mini = false;
         ++_shellMotion;
+        ResetVideoMotion();
         Canvas.SetZIndex(Shell, 0);
         Shell.IsHitTestVisible = true;
         MiniBar.Visibility = Visibility.Collapsed;

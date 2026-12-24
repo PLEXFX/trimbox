@@ -197,6 +197,7 @@ public sealed partial class Timeline : UserControl
         set
         {
             _previews = value;
+            if (value == null) _previewRetry?.Stop();
             if (value == null) { _preview.Visibility = Visibility.Collapsed; _previewShown = false; }
             QueueRefresh();
         }
@@ -1506,14 +1507,47 @@ public sealed partial class Timeline : UserControl
         }
         bool wasShown = _hoverShown;
         _hoverShown = true;
-        if (preview) ShowPreview(x, seconds); else { _preview.Visibility = Visibility.Collapsed; _previewShown = false; }
+        if (preview)
+        {
+            _previewX = x;
+            _previewSeconds = seconds;
+            _previewAttempts = 0;
+            ShowPreview(x, seconds);
+        }
+        else { _previewRetry?.Stop(); _preview.Visibility = Visibility.Collapsed; _previewShown = false; }
         if (!wasShown) StartHoverFade(true);
     }
+
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer _previewRetry;
+    private double _previewX, _previewSeconds;
+    private int _previewAttempts;
 
     private void ShowPreview(double x, double seconds)
     {
         var frame = _previews?.FrameAt(seconds);
-        if (frame == null) { _preview.Visibility = Visibility.Collapsed; _previewShown = false; return; }
+        if (frame == null)
+        {
+            _preview.Visibility = Visibility.Collapsed;
+            _previewShown = false;
+            // A stationary pointer should still see the first image once it is ready.
+            if (_hoverShown && _previewAttempts < 20)
+            {
+                if (_previewRetry == null)
+                {
+                    _previewRetry = DispatcherQueue.CreateTimer();
+                    _previewRetry.IsRepeating = false;
+                    _previewRetry.Interval = TimeSpan.FromMilliseconds(100);
+                    _previewRetry.Tick += (_, _) =>
+                    {
+                        _previewAttempts++;
+                        if (_hoverShown) ShowPreview(_previewX, _previewSeconds);
+                    };
+                }
+                if (!_previewRetry.IsRunning) _previewRetry.Start();
+            }
+            return;
+        }
+        _previewRetry?.Stop();
         double aspect = Math.Clamp(_previews.Aspect, 0.5, 4);
         double w = aspect >= 2 ? 256 : 192, h = Math.Round(w / aspect);
         _preview.Width = w; _preview.Height = h;
@@ -1579,6 +1613,7 @@ public sealed partial class Timeline : UserControl
 
     private void HideHover()
     {
+        _previewRetry?.Stop();
         if (!_hoverShown) { _hoverBox.Visibility = Visibility.Collapsed; _preview.Visibility = Visibility.Collapsed; return; }
         _hoverShown = false; _previewShown = false;
         StartHoverFade(false);

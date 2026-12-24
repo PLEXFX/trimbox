@@ -21,7 +21,7 @@
     <!-- Published builds ship pre-compiled code, so Windows does not compile it on every start.
          Measured 2026-12-09: window ready 327 -> 233 ms, first picture 712 -> 514 ms, about 47 MB larger. -->
     <PublishReadyToRun>true</PublishReadyToRun>
-    <Version>0.5.0-beta1</Version>
+    <Version>0.5.1-beta1</Version>
     <Product>Trimbox</Product>
     <AssemblyTitle>Trimbox</AssemblyTitle>
     <Description>Trimbox video player</Description>
@@ -30,14 +30,15 @@
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
-  </ItemGroup>
-  <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
     <PackageReference Include="Sentry" Version="7.1.0" />
     <PackageReference Include="Velopack" Version="1.2.161" />
     <PackageReference Include="LibVLCSharp.WinUI" Version="3.10.2" />
     <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.24" />
+  </ItemGroup>
+  <!-- VLC only plays here (ffmpeg does the editing): leave out its streaming output and music visualizers -->
+  <ItemGroup>
+    <VlcWindowsX64ExcludeFiles Include="plugins\access_output\%2A%2A;plugins\stream_out\%2A%2A;plugins\mux\%2A%2A;plugins\visualization\%2A%2A" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\ScreenboxTrim.Engine\ScreenboxTrim.Engine.csproj" />
@@ -58,4 +59,26 @@
     <!-- yt-dlp (Unlicense) for "Open URL" downloads, 2026.11.23 from github.com/yt-dlp/yt-dlp, checksum checked. Git-ignored. -->
     <Content Include="..\..\tools\yt-dlp.exe" Link="tools\yt-dlp.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\tools\yt-dlp.exe')" />
   </ItemGroup>
+  <!-- Windows App SDK ships AI and machine-learning libraries (about 50 MB) that Trimbox never uses. Left out of
+       the build and of the list of files the app expects. -->
+  <Target Name="LeaveOutUnusedWindowsAI" AfterTargets="ResolveAssemblyReferences" BeforeTargets="CopyFilesToOutputDirectory;GenerateBuildDependencyFile;ComputeResolvedFileToPublishList;GeneratePublishDependencyFile">
+    <ItemGroup>
+      <_UnusedAI Include="@(ReferenceCopyLocalPaths);@(RuntimeCopyLocalItems);@(NativeCopyLocalItems);@(None);@(Content);@(ResolvedFileToPublish)" />
+      <_UnusedAIFile Include="@(_UnusedAI)" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Filename)%(Extension)', '^(onnxruntime|DirectML|Microsoft\.ML\.|Microsoft\.Windows\.AI\.)'))" />
+      <ReferenceCopyLocalPaths Remove="@(_UnusedAIFile)" />
+      <RuntimeCopyLocalItems Remove="@(_UnusedAIFile)" />
+      <NativeCopyLocalItems Remove="@(_UnusedAIFile)" />
+      <None Remove="@(_UnusedAIFile)" />
+      <Content Remove="@(_UnusedAIFile)" />
+      <ResolvedFileToPublish Remove="@(_UnusedAIFile)" />
+    </ItemGroup>
+  </Target>
+  <!-- The self-contained step copies them in by its own route, so they are also removed from the finished folders -->
+  <Target Name="DeleteUnusedWindowsAIFiles" AfterTargets="Build;Publish">
+    <ItemGroup>
+      <_UnusedAIOutput Include="$(OutDir)onnxruntime*.dll;$(OutDir)DirectML.dll;$(OutDir)Microsoft.ML.*;$(OutDir)Microsoft.Windows.AI.*" />
+      <_UnusedAIOutput Include="$(PublishDir)onnxruntime*.dll;$(PublishDir)DirectML.dll;$(PublishDir)Microsoft.ML.*;$(PublishDir)Microsoft.Windows.AI.*" />
+    </ItemGroup>
+    <Delete Files="@(_UnusedAIOutput)" />
+  </Target>
 </Project>

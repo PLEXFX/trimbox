@@ -167,7 +167,7 @@ public sealed partial class MainWindow
     {
         OpeningRing.OpacityTransition = null;
         OpeningRing.Opacity = 0;
-        OpeningRing.IsActive = true;
+        OpeningRing.IsActive = false;
         OpeningRing.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
         if (_ringTimer == null)
         {
@@ -177,6 +177,7 @@ public sealed partial class MainWindow
             {
                 _ringTimer.Stop();
                 if (!_opening && Volatile.Read(ref _coverWaiting) != 1) return;
+                OpeningRing.IsActive = OpeningRing.Visibility == Visibility.Visible;
                 OpeningRing.OpacityTransition = Animate ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(200) } : null;
                 OpeningRing.Opacity = 1;
             };
@@ -242,10 +243,15 @@ public sealed partial class MainWindow
     {
         // Direct opens skip the page animation. Keep metadata and folder work off
         // the two frames between VLC reporting a picture and the cover coming off.
-        if (_directReveal is { } reveal && Volatile.Read(ref _coverWaiting) == 0 && !reveal.Task.IsCompleted)
+        if (_directReveal is { } reveal)
         {
-            try { await reveal.Task.WaitAsync(TimeSpan.FromMilliseconds(150), ct); }
-            catch (TimeoutException) { }
+            if (!reveal.Task.IsCompleted)
+            {
+                try { await reveal.Task.WaitAsync(TimeSpan.FromMilliseconds(150), ct); }
+                catch (TimeoutException) { }
+            }
+            // Reveal signals the start of the fade. Keep the scan out of that fade too.
+            if (Animate) await Task.Delay(DirectCoverFadeMs + 30, ct);
         }
         var done = _openMotionDone?.Task;
         if (done == null || done.IsCompleted) return;

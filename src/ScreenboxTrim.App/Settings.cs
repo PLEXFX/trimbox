@@ -2,6 +2,11 @@ using System.Text.Json;
 
 namespace ScreenboxTrim;
 
+/// <summary>Reads and writes settings.json without working out the class layout on every launch.</summary>
+[System.Text.Json.Serialization.JsonSourceGenerationOptions(WriteIndented = true)]
+[System.Text.Json.Serialization.JsonSerializable(typeof(Settings))]
+internal sealed partial class SettingsJson : System.Text.Json.Serialization.JsonSerializerContext { }
+
 /// <summary>Small saved preferences: %LOCALAPPDATA%\Trimbox\settings.json</summary>
 public sealed class Settings
 {
@@ -124,7 +129,7 @@ public sealed class Settings
         {
             if (File.Exists(FilePath))
             {
-                var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
+                var s = JsonSerializer.Deserialize(File.ReadAllText(FilePath), SettingsJson.Default.Settings) ?? new Settings();
                 s.Positions = new Dictionary<string, long>(s.Positions ?? new(), StringComparer.OrdinalIgnoreCase);
                 s.Copies = new Dictionary<string, string>(s.Copies ?? new(), StringComparer.OrdinalIgnoreCase);
                 if (s.PlayMode is not ("next" or "one" or "off")) s.PlayMode = s.AutoPlayNext ? "next" : "off";
@@ -148,7 +153,7 @@ public sealed class Settings
         {
             Directory.CreateDirectory(App.DataDir);
             var tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(tmp, JsonSerializer.Serialize(this, SettingsJson.Default.Settings));
             File.Move(tmp, FilePath, true);
         }
         catch { }

@@ -23,6 +23,12 @@ public sealed partial class MainWindow
     {
         Surface.PointerWheelChanged += OnVideoWheel;
         VideoHost.PointerWheelChanged += OnVideoWheel;
+    }
+
+    /// <summary>Made after the first picture, so a video opened from File Explorer is not kept waiting for it.</summary>
+    private void EnsureMediaControls()
+    {
+        if (_smtc != null || _closing) return;
         try
         {
             _smtcHost = new WinMediaPlayer();
@@ -36,7 +42,10 @@ public sealed partial class MainWindow
                 if (_path != null && !_saving && !_opening) SeekToSeconds(e.RequestedPlaybackPosition.TotalSeconds);
             });
         }
-        catch (Exception ex) { App.Log("media controls", ex); _smtc = null; }
+        catch (Exception ex) { App.Log("media controls", ex); _smtc = null; return; }
+        _smtcStatus = MediaPlaybackStatus.Closed;
+        UpdateMediaStatus();
+        UpdateMediaNeighbours();
     }
 
     private void OnMediaButton(SystemMediaTransportControlsButton button)
@@ -84,6 +93,7 @@ public sealed partial class MainWindow
     /// <summary>The name and picture Windows shows. Songs keep their tags (title, artist, cover); videos show the file name.</summary>
     private async Task ShowMediaInfoAsync(string path, int generation)
     {
+        EnsureMediaControls();
         if (_smtc == null) return;
         var updater = _smtc.DisplayUpdater;
         bool audio = MediaFolder.IsAudio(path);

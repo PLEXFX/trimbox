@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1-beta1 (2026-12-24)
+
+- Opening and closing a video is smoother. The picture grows out of the bottom player or a card and shrinks back into it while the page fades, without the black flashes and jumps.
+- New Trimbox icon.
+- Smaller download, with libraries Trimbox never used left out.
+- Less work during playback: hover previews are made only when you point at the timeline, and the Trim scan starts a little later.
+- A still pointer on the timeline now shows its preview picture as soon as it is ready.
+
 ## 0.5.0-beta1 (2026-12-16)
 
 - Public beta smoke test for updating from Trimbox 0.4.9 beta 1.

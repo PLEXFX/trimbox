@@ -53,12 +53,19 @@ public sealed partial class MainWindow : Window
     private bool _pointerOverControls;
     private int _menusOpen;
 
+    private readonly Task<(string[] Options, bool Rebuild)> _coreReady;
+
     public MainWindow()
     {
         string startupFile = Environment.GetEnvironmentVariable("SCREENBOXTRIM_OPEN") ?? App.StartupFile;
         bool direct = !string.IsNullOrEmpty(startupFile);
-        // Load VLC's native libraries alongside XAML construction on file launches.
-        var core = direct ? Task.Run(() => Core.Initialize()) : null;
+        // Home and file launches can build the window while VLC loads.
+        _coreReady = Task.Run(() =>
+        {
+            Core.Initialize();
+            var options = WithPluginCache(Array.Empty<string>(), out bool rebuild);
+            return (options, rebuild);
+        });
         App.Trace("Window InitializeComponent begin");
         InitializeComponent();
         App.Trace("Window InitializeComponent complete");
@@ -78,10 +85,6 @@ public sealed partial class MainWindow : Window
 
         try { _tools = MediaTools.Locate(); } catch (Exception ex) { App.Log("ffmpeg", ex); }
 
-        var coreWatch = Stopwatch.StartNew();
-        App.Trace("LibVLC Core.Initialize begin");
-        if (core == null) Core.Initialize(); else core.GetAwaiter().GetResult();
-        App.Event("startup.core_ready", "elapsedMs=" + coreWatch.ElapsedMilliseconds);
         Video.Initialized += OnVideoInitialized;
 
         _tick = DispatcherQueue.CreateTimer();
@@ -108,7 +111,7 @@ public sealed partial class MainWindow : Window
         WireMini();
         WireReveal();
         WirePolish();
-        WirePages();
+        if (!direct) WirePages();
         WireMediaControls();
 
         Closed += OnClosed;
@@ -290,11 +293,13 @@ public sealed partial class MainWindow : Window
         // Without a plugin cache LibVLC opens all of its 300+ plugin files on every launch, which took
         // 36 s on a cold start. The first launch writes plugins.dat; later launches read only that file.
         var initWatch = Stopwatch.StartNew();
-        var (lib, writingCache) = await Task.Run(() =>
-        {
-            var options = WithPluginCache(e.SwapChainOptions, out bool rebuild);
-            return (new LibVLC(options), rebuild);
-        });
+        var (cacheOptions, writingCache) = await _coreReady;
+        if (_closing) return;
+        App.Event("startup.core_ready", "waitMs=" + initWatch.ElapsedMilliseconds);
+        // No on-screen messages from VLC: the stills taken during motion must not show its screenshot preview
+        var options = (e.SwapChainOptions ?? Array.Empty<string>()).Concat(cacheOptions)
+            .Append("--no-osd").Append("--no-snapshot-preview").ToArray();
+        var lib = await Task.Run(() => new LibVLC(options));
         if (_closing) { lib.Dispose(); return; }
         _lib = lib;
         App.Event("startup.libvlc_ready", $"elapsedMs={initWatch.ElapsedMilliseconds}; wroteCache={writingCache}");
@@ -325,7 +330,6 @@ public sealed partial class MainWindow : Window
         _mp.EncounteredError += (_, _) => DispatchPlayback(() => { _opening = false; HideOpening(); ShowToast("This video could not be played."); });
         _mp.ESAdded += (_, e) => { if (e.Type == TrackType.Text) DispatchPlayback(OnSubtitleTracksChanged); };
         _mp.ESDeleted += (_, e) => { if (e.Type == TrackType.Text) DispatchPlayback(OnSubtitleTracksChanged); };
-        _tick.Start();
         // A video picked while the engine was starting plays now
         var waiting = _waitingPlayback;
         _waitingPlayback = null;
@@ -477,6 +481,7 @@ public sealed partial class MainWindow : Window
         var clipReady = _clipReady = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         _probeTask = null;
         _path = path;
+        if (!_tick.IsRunning) _tick.Start();
         RefreshPlayingSong();
         _info = null;
         // A save replaces the file under the same name, so cut points are always found again for each open
@@ -560,31 +565,30 @@ public sealed partial class MainWindow : Window
             if (_info is { Width: > 0, Duration: > 0 } info && !_isAudio && !IsUrl(path))
             {
                 PreloadKeyframes(path);
-                _previews = PreviewFrames.Start(_tools.Ffmpeg, path, info.Duration, info.Width, info.Height);
+                _previews = PreviewFrames.Create(_tools.Ffmpeg, path, info.Duration, info.Width, info.Height);
                 SeekBar.Previews = _previews;
             }
-            LoadDeferredLibrary();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { App.Log("clip background", ex); }
     }
 
-    // Home is hidden on a direct launch. Prepare its chrome after playback starts,
-    // or immediately if the user returns before the clip probe finishes.
+    // Direct launches leave Home unloaded until the user actually shows it.
     private void PrepareLibraryChrome()
     {
         if (!_startupLibraryDeferred) return;
         _startupLibraryDeferred = false;
+        WirePages();
         SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
         RefreshDefaultPlayer();
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PolishNavItems);
     }
 
-    private void LoadDeferredLibrary()
+    private void LoadDeferredLibrary(bool refreshRecent = true)
     {
         if (!_startupLibraryDeferred) return;
         PrepareLibraryChrome();
-        LoadRecent();
+        if (refreshRecent) LoadRecent();
         LoadMusic();
     }
 
@@ -592,7 +596,10 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            await ready.Task.WaitAsync(TimeSpan.FromMilliseconds(750), ct);
+            // A slow direct open can still be decoding at 750 ms. Give the first
+            // picture priority. Explicit Trim always starts its own probe immediately.
+            int fallbackMs = _directReveal == null ? 750 : 5000;
+            await ready.Task.WaitAsync(TimeSpan.FromMilliseconds(fallbackMs), ct);
         }
         catch (TimeoutException)
         {
@@ -907,11 +914,15 @@ public sealed partial class MainWindow : Window
         double sec = Math.Max(0, ClockAt(now) / 1000.0);
         _currentSec = sec;
         UpdateMediaTimeline(throttled: true);
+        // Minimized: nothing on screen to redraw. Trim still has to skip removed parts.
+        if (!_editing && IsMinimized) { HookFrames(false); return; }
         if (_mini) { UpdateMiniProgress(); return; }
         SeekBar.Time = sec;
         UpdateTimeText();
         if (_editing) OnEditTick();
     }
+
+    private bool IsMinimized => AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
 
     private void UpdateTimeText()
     {

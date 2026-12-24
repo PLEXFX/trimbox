@@ -52,6 +52,11 @@
             <Border x:Name="PictureCover" Background="#000000" Visibility="Collapsed" IsHitTestVisible="False" />
             <!-- The video's thumbnail, shown the moment it is opened, until the first frame plays -->
             <Image x:Name="Poster" Stretch="Uniform" Visibility="Collapsed" IsHitTestVisible="False" />
+            <!-- A still of the current frame, only while the video changes size (MainWindow.Transition.cs) -->
+            <!-- Black behind it, so nothing of the video being resized shows in the bars beside the picture -->
+            <Grid x:Name="MotionStill" Background="#000000" Visibility="Collapsed" IsHitTestVisible="False">
+                <Image x:Name="MotionStillImage" Stretch="Uniform" />
+            </Grid>
             <!-- Music has no picture: show the cover art instead (shrinks to fit the bottom player) -->
             <Grid x:Name="AudioArt" Visibility="Collapsed" IsHitTestVisible="False" Background="#141414">
                 <Viewbox x:Name="AudioArtBox" StretchDirection="DownOnly" Stretch="Uniform" Margin="24">

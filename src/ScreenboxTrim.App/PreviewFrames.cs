@@ -27,13 +27,17 @@ public sealed partial class PreviewFrames : IDisposable
 
     private PreviewFrames(string folder, double aspect) { _folder = folder; Aspect = aspect; }
 
-    public static PreviewFrames Start(string ffmpeg, string path, double duration, int width, int height)
+    // Both the hover preview and the Trim filmstrip request frames on the UI thread.
+    // Watching a video alone should never launch an extra decoder.
+    private Action _start;
+
+    public static PreviewFrames Create(string ffmpeg, string path, double duration, int width, int height)
     {
         double aspect = width > 0 && height > 0 ? width / (double)height : 16.0 / 9;
         var root = Path.Combine(App.DataDir, "Previews");
         var folder = Path.Combine(root, Key(path));
         var frames = new PreviewFrames(folder, aspect);
-        _ = Task.Run(() => frames.RunAsync(ffmpeg, path, duration, root));
+        frames._start = () => _ = Task.Run(() => frames.RunAsync(ffmpeg, path, duration, root), frames._cts.Token);
         return frames;
     }
 
@@ -124,6 +128,9 @@ public sealed partial class PreviewFrames : IDisposable
     /// <summary>The frame nearest to (at or before) a time, or null if none is ready yet. UI thread only.</summary>
     public ImageSource FrameAt(double seconds)
     {
+        var start = _start;
+        _start = null;
+        start?.Invoke();
         int i;
         lock (_lock)
         {
@@ -139,7 +146,7 @@ public sealed partial class PreviewFrames : IDisposable
         var image = new BitmapImage { DecodePixelWidth = FrameWidth, UriSource = new Uri(file) };
         _images[i] = image;
         _imageOrder.Enqueue(i);
-        while (_imageOrder.Count > 300) _images.Remove(_imageOrder.Dequeue());
+        while (_imageOrder.Count > 96) _images.Remove(_imageOrder.Dequeue());
         return image;
     }
 

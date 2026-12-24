@@ -197,8 +197,8 @@ public sealed partial class MainWindow
     private IReadOnlyList<double> FileKeyframes =>
         _keyTask is { IsCompletedSuccessfully: true } && string.Equals(_keyTaskPath, _path, StringComparison.OrdinalIgnoreCase) ? _keyTask.Result : null;
 
-    /// <summary>Starts finding the keyframes shortly after a video opens (packets only, no decoding), so Trim opens ready.</summary>
-    private void PreloadKeyframes(string path, int delayMs = 600)
+    /// <summary>Starts finding the keyframes a moment after a video opens, so the scan is not reading the file while playback starts (packets only, no decoding), so Trim opens ready.</summary>
+    private void PreloadKeyframes(string path, int delayMs = 2500)
     {
         if (_tools == null || MediaFolder.IsAudio(path)) return;
         if (_keyTask != null && string.Equals(_keyTaskPath, path, StringComparison.OrdinalIgnoreCase) && !_keyTask.IsFaulted && !_keyTask.IsCanceled)

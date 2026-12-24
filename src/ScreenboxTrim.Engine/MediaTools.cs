@@ -137,16 +137,32 @@ public sealed class MediaTools
     /// <summary>Times (seconds) of every keyframe in the first video stream. Reads packets only, no decoding.</summary>
     public async Task<IReadOnlyList<double>> KeyframesAsync(string path, CancellationToken ct = default)
     {
-        var (_, output, _) = await RunAsync(Ffprobe,
+        using var proc = Process.Start(NewStart(Ffprobe,
             new[] { "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags",
-                    "-of", "csv=p=0", path }, ct);
+                    "-of", "csv=p=0", path })) ?? throw new InvalidOperationException(Ffprobe + " did not start.");
+        // Runs beside playback, so it gives way to it
+        try { proc.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+        using var reg = ct.Register(() => { try { if (!proc.HasExited) proc.Kill(true); } catch { } });
+        var errTask = proc.StandardError.ReadToEndAsync(ct);
         var list = new List<double>();
-        foreach (var line in output.Split('\n'))
+        try
         {
-            var parts = line.Trim().Split(',');
-            if (parts.Length >= 2 && parts[1].StartsWith("K") &&
-                double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var t))
-                list.Add(t);
+            // One line per packet: read as they arrive, a long recording lists hundreds of thousands
+            while (await proc.StandardOutput.ReadLineAsync(ct) is { } line)
+            {
+                var parts = line.Trim().Split(',');
+                if (parts.Length >= 2 && parts[1].StartsWith("K") &&
+                    double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var t))
+                    list.Add(t);
+            }
+            await proc.WaitForExitAsync(ct);
+            ct.ThrowIfCancellationRequested();
+        }
+        finally
+        {
+            if (!proc.HasExited) { try { proc.Kill(true); } catch { } }
+            await proc.WaitForExitAsync(CancellationToken.None);
+            try { await errTask; } catch (OperationCanceledException) { }
         }
         list.Sort();
         return list;
