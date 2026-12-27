@@ -55,44 +55,45 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// The X: the bar and its video sink a little and fade (140 ms ease-out), then the video closes. The sound stops
-    /// at once. The last frame of the motion and the close happen together, so nothing flickers back.
+    /// The X: the bar and its video sink a little and fade (90 ms), then the video closes. The last frame of the
+    /// motion and the close happen together, so nothing flickers back.
     /// </summary>
     private async Task CloseMiniAsync()
     {
-        if (!_mini || _saving) { await CloseVideoAsync(); return; }
-        if (_mp != null && _mp.IsPlaying) _mp.SetPause(true);
-        MiniBar.IsHitTestVisible = false;
-        ++_shellMotion; // an expand still being prepared gives up
+        if (_closingMini || _saving || !_mini) return;
+        _closingMini = true;
+        int motion = ++_shellMotion, generation = _openGeneration;
+        // Clicked while the bar was still arriving: it leaves from where it is
+        double opacity = ShellValue(MiniBar, "Opacity"), y = ShellValue(MiniBar.RenderTransform, "Y");
+        CancelShellMotion();
+        MiniBar.IsHitTestVisible = VideoHost.IsHitTestVisible = false;
+        var stopping = Task.CompletedTask;
         try
         {
-            if (_uiSettings.AnimationsEnabled)
-            {
-                const double drop = 20;
-                await Motion.PlayThen(() =>
+            // Start visual dismissal first; the asynchronous close stops the decoder off the UI thread.
+            if (Animate)
+                await RunShellMotion(() =>
                 {
                     MiniBar.Visibility = Visibility.Collapsed;
                     VideoHost.Opacity = 0;
-                },
-                Motion.Anim(MiniBar.RenderTransform, "Y", 0, drop, 140),
-                Motion.Anim(MiniBarShadow.RenderTransform, "Y", 0, drop, 140),
-                Motion.Anim(VideoHost.RenderTransform, "Y", 0, drop, 140),
-                Motion.Linear(MiniBar, "Opacity", 1, 0, 140),
-                Motion.Linear(MiniBarShadow, "Opacity", 1, 0, 140),
-                Motion.Linear(VideoHost, "Opacity", 1, 0, 140));
-            }
-            await CloseVideoAsync();
+                }, BarTweens(opacity, 0, y, BarSink, BarOutMs));
+            if (motion == _shellMotion && generation == _openGeneration) stopping = CloseVideoAsync();
         }
         finally
         {
-            MiniBar.IsHitTestVisible = true;
-            // Back in place for the next time the bar shows
-            foreach (var element in new FrameworkElement[] { MiniBar, MiniBarShadow, VideoHost })
-                if (element.RenderTransform is TranslateTransform moved) moved.Y = 0;
-            MiniBar.Opacity = MiniBarShadow.Opacity = 1;
+            // The screen is already as it should be here. Only the decoder is still stopping, and a clip opened
+            // during that time must be able to show the player.
+            _closingMini = false;
+            if (motion == _shellMotion || _path == null)
+            {
+                MiniBar.IsHitTestVisible = VideoHost.IsHitTestVisible = true;
+                foreach (var element in new FrameworkElement[] { MiniBar, MiniBarShadow, VideoHost })
+                    if (element.RenderTransform is TranslateTransform moved) moved.Y = 0;
+                MiniBar.Opacity = MiniBarShadow.Opacity = 1;
+            }
         }
+        await stopping;
     }
-
     /// <summary>The bar starts where the page content starts, right of the left menu.</summary>
     private void PlaceMiniBar(bool? paneOpen = null)
     {
@@ -122,7 +123,7 @@ public sealed partial class MainWindow
             VideoHost.Margin = new Thickness(MiniBar.Margin.Left + 9, 0, 0, MiniBar.Margin.Bottom + 9);
             VideoHost.CornerRadius = new CornerRadius(4);
             Canvas.SetZIndex(VideoHost, 2);
-            VideoHost.Opacity = 1;
+            VideoHost.Opacity = _tileHidden ? 0 : 1;
             AudioArtBox.Margin = new Thickness(6);
             MiniExpandButton.Visibility = Visibility.Visible;
         }
@@ -261,6 +262,11 @@ public sealed partial class MainWindow
         _backTestDone = true;
         try
         {
+            if (Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_MINIMOTION") == "1" && Environment.GetEnvironmentVariable("SCREENBOXTRIM_HOME") != null)
+            {
+                await RunMiniMotionChecksAsync();
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_SWITCH_FILE") is { Length: > 0 } alternate)
             {
                 await Task.Yield();
@@ -378,10 +384,157 @@ public sealed partial class MainWindow
                     (uint)titleShot.PixelWidth, (uint)titleShot.PixelHeight, 96, 96, System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray(px));
                 await enc.FlushAsync();
             }
-            App.Event("test.title", string.Join(" | ", TitleText.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(r => $"'{r.Text}' {r.FontSize}")));
+            App.Event("test.title", $"'{TitleText.Text}' {TitleText.FontSize}; stage='{StageText.Text}' {StageText.Visibility} {StageText.FontSize}");
             App.Event("test.telemetry",$"available={Telemetry.Available}; on={Telemetry.IsOn}; notice={ReportsNotice.IsOpen}; privacyCard={PrivacyCard.Visibility}; title={Title}; dataDir={Path.GetFileName(App.DataDir)}");
         }
         catch (Exception ex) { App.Log("back test", ex); }
+    }
+
+    /// <summary>Test only: behaves as if Windows animations were turned off, without touching the Windows setting.</summary>
+    private static readonly bool TestReducedMotion = Environment.GetEnvironmentVariable("SCREENBOXTRIM_HOME") != null &&
+        Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_REDUCED_MOTION") == "1";
+
+    // Disposable app-state integration test. Exercises the same methods as the buttons and Space.
+    private async Task RunMiniMotionChecksAsync()
+    {
+        void Check(bool ok, string stage)
+        {
+            if (!ok) throw new InvalidOperationException("Mini motion failed: " + stage);
+            App.Event("test.mini_motion", stage);
+        }
+        async Task WaitFor(Func<bool> condition)
+        {
+            for (int i = 0; i < 100 && !condition(); i++) await Task.Delay(20);
+        }
+        // Every drawn frame: how visible the picture is, how low it sits and how big it is. The picture may only change
+        // size while it cannot be seen, and must never be scaled.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        double lastWidth = 0, lastAlpha = 1, lastAt = 0, worstResizeAlpha = 0, worstScale = 0;
+        int drawn = 0;
+        string stage = "start";
+        void Track(object sender, object e)
+        {
+            if (_path == null) return;
+            double alpha = ShellValue(VideoHost, "Opacity"), y = ShellValue(VideoHost.RenderTransform, "Y");
+            double width = VideoHost.ActualWidth, at = clock.Elapsed.TotalMilliseconds;
+            if (lastWidth > 0 && Math.Abs(width - lastWidth) > 1)
+            {
+                // The old size must already be invisible; the first frame at the new size may be one step into its fade
+                worstResizeAlpha = Math.Max(worstResizeAlpha, Math.Max(lastAlpha, alpha - 0.2));
+                App.Event("test.mini_motion.resize", $"stage={stage}; from={lastWidth:0}; to={width:0}; opacityBefore={lastAlpha:0.00}; opacityAfter={alpha:0.00}");
+            }
+            if (_videoVisual != null) worstScale = Math.Max(worstScale, Math.Abs(_videoVisual.Scale.X - 1));
+            if (_shellStop != null)
+                App.Event("test.mini_motion.frame", $"stage={stage}; t={at:0}; gap={at - lastAt:0.0}; picture={alpha:0.00}; y={y:0.0}; width={width:0}; bar={(MiniBar.Visibility == Visibility.Visible ? ShellValue(MiniBar, "Opacity") : 0):0.00}; still={MotionStill.Visibility}");
+            drawn++;
+            lastWidth = width; lastAlpha = alpha; lastAt = at;
+        }
+        await Task.Delay(1400);
+        if (TestReducedMotion)
+        {
+            Check(_mp?.IsPlaying == true && !Animate, "playing; animations off");
+            _settings.KeepPlayingInBar = true;
+            var instant = CollapseToMiniAsync(true);
+            Check(instant.IsCompleted && _mini && _shellStop == null && VideoHost.Opacity == 1 && MiniBar.Opacity == 1, "animations off: collapse is immediate");
+            ExpandToPlayer(true);
+            Check(!_mini && _shellStop == null && VideoHost.Opacity == 1 && Shell.Visibility == Visibility.Collapsed, "animations off: expand is immediate");
+            TogglePlay();
+            await Task.Delay(500);
+            _ = CollapseToMiniAsync(true);
+            await Task.Delay(900);
+            Check(_mini && VideoHost.ActualWidth == MiniVideoWidth && MotionStillImage.Source != null, "animations off: paused thumbnail is covered");
+            ExpandToPlayer(true);
+            await Task.Delay(900);
+            Check(!_mini && !_mp.IsPlaying && MotionStillImage.Source != null, "animations off: paused picture is covered");
+            await CollapseToMiniAsync(true);
+            await CloseMiniAsync();
+            Check(_path == null && MiniBar.Visibility == Visibility.Collapsed && VideoHost.Opacity == 0, "animations off: X closes");
+            App.Event("test.mini_motion_pass", "animations off: all checks passed");
+            return;
+        }
+        Check(_mp?.IsPlaying == true && Animate, "playing; animations enabled");
+        _settings.KeepPlayingInBar = true;
+        int volume = _mp.Volume;
+        CompositionTarget.Rendering += Track;
+        try
+        {
+        long positionBefore = _mp.Time;
+        stage = "collapse playing";
+        await CollapseToMiniAsync(true);
+        Check(_mini && MiniBar.Visibility == Visibility.Visible && VideoHost.ActualWidth == MiniVideoWidth && _mp.IsPlaying, "collapse playing");
+        Check(VideoHost.Opacity == 1 && MiniBar.Opacity == 1 && ((TranslateTransform)VideoHost.RenderTransform).Y == 0, "bar and thumbnail settled");
+        await Task.Delay(400);
+
+        stage = "expand playing";
+        ExpandToPlayer(true);
+        await Task.Delay(900);
+        Check(!_mini && _mp.IsPlaying && Shell.Visibility == Visibility.Collapsed && VideoHost.Opacity == 1 &&
+              MotionStill.Visibility == Visibility.Collapsed && PlayerTitleButtons.Opacity == 1 && ControlsOverlay.Opacity > 0, "expand playing; live picture, controls back");
+        Check(_mp.Time > positionBefore && _mp.Volume == volume, "playback moved on; volume unchanged");
+
+        stage = "collapse turned back";
+        double fullWidth = VideoHost.ActualWidth;
+        var leaving = CollapseToMiniAsync(true);
+        await Task.Delay(70);
+        bool wasHeld = _holdVideo;
+        double leftAt = ShellValue(VideoHost, "Opacity");
+        ExpandToPlayer(true);
+        double resumedAt = ShellValue(VideoHost, "Opacity");
+        Check(!wasHeld || Math.Abs(leftAt - resumedAt) < 0.1, $"reverse carries on; held={wasHeld}; from={leftAt:0.00}; to={resumedAt:0.00}");
+        await leaving;
+        await Task.Delay(700);
+        Check(!_mini && _mp.IsPlaying && Math.Abs(VideoHost.ActualWidth - fullWidth) < 1 && VideoHost.Opacity == 1 &&
+              Shell.Visibility == Visibility.Collapsed && ControlsOverlay.Visibility == Visibility.Visible, "collapse turned back at once");
+        await CollapseToMiniAsync(true);
+        await Task.Delay(400);
+
+        stage = "pause during expand";
+        ExpandToPlayer(true);
+        await WaitFor(() => !_mini && _shellStop != null);
+        Check(!_mini && _shellStop != null, "expand in progress");
+        TogglePlay();
+        await Task.Delay(800);
+        Check(!_mini && !_mp.IsPlaying && Shell.Visibility == Visibility.Collapsed &&
+              VideoHost.ActualWidth >= MiniVideoWidth && VideoHost.Opacity == 1 &&
+              MotionStill.Visibility == Visibility.Visible && MotionStillImage.Source != null, "paused DURING expand; stable full layout and still");
+        stage = "paused";
+        await CollapseToMiniAsync(true);
+        Check(_mini && !_mp.IsPlaying && VideoHost.ActualWidth == MiniVideoWidth &&
+              MotionStill.Visibility == Visibility.Visible, "collapse paused; correctly fitted still retained");
+        ExpandToPlayer(true);
+        await WaitFor(() => !_mini && _shellStop != null);
+        await CollapseToMiniAsync(true);
+        Check(_mini && !_mp.IsPlaying && MiniBar.IsHitTestVisible &&
+              VideoHost.ActualWidth == MiniVideoWidth, "reverse expand while paused");
+        ExpandToPlayer(true);
+        await Task.Delay(700);
+        Check(!_mini && !_mp.IsPlaying && Shell.Visibility == Visibility.Collapsed && MotionStillImage.Source != null, "expand paused");
+        await Task.Delay(900);
+        Check(MotionStillImage.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapSource sharp && sharp.PixelWidth >= FullStillWidth() - 1, "paused picture is sharp at full size");
+        TogglePlay();
+        await WaitFor(() => MotionStill.Visibility == Visibility.Collapsed);
+        Check(_mp.IsPlaying && MotionStill.Visibility == Visibility.Collapsed, "resume releases still");
+        await CollapseToMiniAsync(true);
+        bool closePaused = Environment.GetEnvironmentVariable("SCREENBOXTRIM_TEST_MINIMOTION_CLOSE_PAUSED") == "1";
+        if (closePaused)
+        {
+            TogglePlay();
+            await Task.Delay(200);
+            Check(!_mp.IsPlaying, "paused before X");
+        }
+        stage = "close";
+        var closeWatch = System.Diagnostics.Stopwatch.StartNew();
+        var closing = CloseMiniAsync();
+        await WaitFor(() => _path == null);
+        App.Event("test.mini_motion.close", $"goneAfterMs={closeWatch.ElapsedMilliseconds}");
+        await closing;
+        Check(_path == null && MiniBar.Visibility == Visibility.Collapsed &&
+              VideoHost.Opacity == 0 && MotionStill.Visibility == Visibility.Collapsed, closePaused ? "X closes paused" : "X closes playing");
+        }
+        finally { CompositionTarget.Rendering -= Track; }
+        Check(drawn > 0 && worstResizeAlpha <= 0.03, $"picture only changes size unseen; worst opacity={worstResizeAlpha:0.00}; frames={drawn}");
+        Check(worstScale < 0.001, "picture is never scaled");
+        App.Event("test.mini_motion_pass", "all mini motion checks passed");
     }
 
     /// <summary>Title, previous and next, volume: everything on the bar that does not change every frame.</summary>

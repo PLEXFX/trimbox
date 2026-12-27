@@ -671,10 +671,21 @@
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <Image x:Name="TitleAppIcon" Width="20" Height="20" IsHitTestVisible="False" />
-                    <StackPanel x:Name="TitleTexts" Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock x:Name="TitleText" Text="Trimbox" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
-                        <TextBlock x:Name="SubtitleText" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
-                    </StackPanel>
+                    <Grid x:Name="TitleTexts" Grid.Column="1" VerticalAlignment="Center">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <!-- Auto beside the release stage; the whole width for a video's name, so a long one still trims -->
+                            <ColumnDefinition x:Name="TitleColumn" Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="TitleText" Text="Trimbox" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        <!-- Its own block so it can sit centred beside the name instead of on its baseline -->
+                        <TextBlock x:Name="StageText" Grid.Column="1" FontSize="12" Margin="7,0,0,2" VerticalAlignment="Center" Visibility="Collapsed" />
+                        <TextBlock x:Name="SubtitleText" Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                    </Grid>
                 </Grid>
             </Grid>
         </Grid>

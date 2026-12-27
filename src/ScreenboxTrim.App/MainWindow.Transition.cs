@@ -13,29 +13,114 @@ using Rect = Windows.Foundation.Rect;
 
 namespace ScreenboxTrim;
 
-// Opening and closing a clip (Thomas, 2026-12-24). One motion both ways: the video grows out of the bottom
-// player (or a card) and shrinks back into it, while the page and the bottom player only fade.
-//
-// VLC redraws the picture a few frames after its box changes size, which showed as a black or blank box. So
-// while it moves, the video is only moved and scaled, never resized. Going into the bottom player its real
-// size changes once, at the end; coming out, once, at the start. Both happen under a still of the same frame.
+// Between the full player and the bottom player the picture is never scaled. Collapse: the full picture drifts down
+// and fades over the page, is resized once it cannot be seen, and then the bar arrives with its thumbnail as one
+// piece. Expand is the same in reverse. A motion that interrupts another starts from where that one had got to.
+// VLC redraws after its surface changes size, sometimes only after a paused clip resumes. Keep a
+// correctly fitted still over that handoff until playback or an explicit seek produces a fresh picture.
 public sealed partial class MainWindow
 {
-    private const int GrowMs = 240, ShrinkMs = 220;
+    private const int GrowMs = 240;
+    private const int PictureOutMs = 170, PictureInMs = 200, BarOutMs = 90, BarInMs = 140;
+    /// <summary>How long a playing clip gets to draw at its new size before the picture starts to show.</summary>
+    private const int RedrawMs = 60;
+    /// <summary>The bar sinks this far as it leaves (also for the X) and rises the same way as it arrives.</summary>
+    private const double BarSink = 12;
+    /// <summary>The video is out of sight while it changes size; a layout pass must not bring it back.</summary>
+    private bool _tileHidden;
     /// <summary>Clip corners cannot be animated, so the radius is fixed in the player's own size: a small round corner
     /// on the card that ends at about the window's own corner, so nothing pops when the clip goes.</summary>
     private const float ClipCorner = 8;
-    /// <summary>The video keeps its full size (scaled into the bottom box) until the shrink has finished.</summary>
+    /// <summary>The video keeps its full size until it has faded out.</summary>
     private bool _holdVideo;
-    private bool _preparingExpand;
+    /// <summary>The clip (open generation) whose bar is on its way out before the player opens, or -1.</summary>
+    private int _preparingExpand = -1;
+    private Motion.Tween[] _shellTweens;
+    private long _shellBegan;
     private int _stillToken, _stillFile;
+    private Action _shellStop;
+    private bool _closingMini;
+
+    // Unlike Motion.Run, an interrupted shell motion cannot write its end values over the next one.
+    private Task RunShellMotion(Action finish, params Motion.Tween[] tweens)
+    {
+        var previous = _shellStop;
+        _shellStop = null;
+        previous?.Invoke();
+        var sb = new Storyboard();
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        foreach (var t in tweens)
+        {
+            Motion.Set(t.Target, t.Property, t.From);
+            sb.Children.Add(t.Curve switch
+            {
+                Motion.Curve.Linear => Motion.Linear(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
+                Motion.Curve.CubicOut => Motion.CubicOut(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
+                _ => Motion.Anim(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
+            });
+        }
+        _shellTweens = tweens;
+        _shellBegan = System.Diagnostics.Stopwatch.GetTimestamp();
+        void Cancel() { sb.Stop(); done.TrySetResult(); }
+        _shellStop = Cancel;
+        sb.Completed += (_, _) =>
+        {
+            if (_shellStop != Cancel) return;
+            _shellStop = null;
+            foreach (var t in tweens) Motion.Set(t.Target, t.Property, t.To);
+            sb.Stop();
+            try { finish?.Invoke(); }
+            catch (Exception ex) { App.Log("shell motion finish", ex); }
+            finally { done.TrySetResult(); }
+        };
+        sb.Begin();
+        return done.Task;
+    }
+
+    /// <summary>Where a value is right now, part way through a shell motion or at rest. Read it before cancelling.</summary>
+    private double ShellValue(DependencyObject target, string property)
+    {
+        if (_shellStop != null && _shellTweens != null)
+        {
+            double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_shellBegan).TotalMilliseconds;
+            foreach (var t in _shellTweens)
+            {
+                if (t.Property != property || !Equals(t.Target, target)) continue;
+                double p = Math.Clamp((elapsed - t.DelayMs) / t.Ms, 0, 1);
+                if (t.Curve == Motion.Curve.CubicOut) p = Motion.CubicOutAt(p);
+                else if (t.Curve != Motion.Curve.Linear) p = Motion.EaseOut(p);
+                return t.From + (t.To - t.From) * p;
+            }
+        }
+        return property == "Y" ? ((TranslateTransform)target).Y : ((UIElement)target).Opacity;
+    }
+
+    /// <summary>How far the picture drifts: small enough that the black title bar hides its top edge.</summary>
+    private double PictureDrift => Math.Clamp(Root.ActualHeight * 0.045, 24, 44);
+
+    private void CancelShellMotion()
+    {
+        var stop = _shellStop;
+        _shellStop = null;
+        stop?.Invoke();
+        StopVideoBoundsAnimation();
+        _tileHidden = false;
+        foreach (var element in new FrameworkElement[] { MiniBar, MiniBarShadow, VideoHost })
+            if (element.RenderTransform is TranslateTransform moved) moved.Y = 0;
+        PlayerTitleButtons.Opacity = TitleScrim.Opacity = 1;
+        MiniBar.Opacity = MiniBarShadow.Opacity = 1;
+        Shell.Opacity = 1;
+        VideoHost.Opacity = 1;
+        ControlsOverlay.TranslationTransition = null;
+        ControlsOverlay.Translation = Vector3.Zero;
+    }
 
     // ---------- full player to bottom player ----------
 
     /// <summary>Back from the player: the video keeps playing (or pauses, per Settings) in the bottom bar.</summary>
     private async Task CollapseToMiniAsync(bool animate)
     {
-        if (_path == null || _mini || _saving || _exitingEdit) return;
+        if (_path == null || _mini || _saving || _exitingEdit || _closingMini) return;
         if (_editing)
         {
             await ExitEditAsync();
@@ -48,8 +133,13 @@ public sealed partial class MainWindow
         App.Event("player.mini", "keepPlaying=" + _settings.KeepPlayingInBar);
         bool motion = animate && Animate;
         _mini = true;
-        int shellMotion = ++_shellMotion;
-        ReleaseStill();
+        int shellMotion = ++_shellMotion, generation = _openGeneration;
+        // Part way through an expand, carry on from there
+        var hostMove = (TranslateTransform)VideoHost.RenderTransform;
+        double pictureFrom = ShellValue(VideoHost, "Opacity"), pictureY = ShellValue(hostMove, "Y");
+        double controlsFrom = ControlsOverlay.Visibility == Visibility.Visible ? ShellValue(ControlsOverlay, "Opacity") : 0;
+        double backdropFrom = ShellValue(TitleBackdrop, "Opacity");
+        CancelShellMotion();
         Canvas.SetZIndex(Shell, 0);
         Shell.Opacity = 1;
         ((TranslateTransform)Shell.RenderTransform).Y = 0;
@@ -72,61 +162,95 @@ public sealed partial class MainWindow
         if (!motion)
         {
             ControlsOverlay.Visibility = Visibility.Collapsed;
+            if (_mp?.IsPlaying != true) HoldPausedPicture(coverNow: true);
             LoadRecent();
             return;
         }
 
         Root.UpdateLayout();
         // A page shown for the first time (a clip opened from a file) settles its left menu just now, which starts
-        // the bar sliding sideways. Finish that before measuring, so the video lands in its box.
+        // the bar sliding sideways. Finish that now, so the bar arrives where it stays.
         _paneStop?.Invoke();
         _paneStop = null;
-        var full = GetVideoBounds();
-        // Above the page and the bar while it travels; the play bar fades out on top of it
+        // Above the page and the bar while it leaves; the play bar fades out on top of it. The page is already
+        // complete behind the picture, so this is one plain dissolve with no dark dip in the middle.
         Canvas.SetZIndex(VideoHost, 2);
         Canvas.SetZIndex(ControlsOverlay, 3);
-        VideoHost.Opacity = 1;
         ControlsOverlay.OpacityTransition = null;
         ControlsOverlay.IsHitTestVisible = false;
         MiniBar.IsHitTestVisible = VideoHost.IsHitTestVisible = false;
-        TryMoveVideo(full, MiniBoxRect(), PictureAspect(full), cover: false, ShrinkMs, shrink: true);
+        MiniBar.Opacity = MiniBarShadow.Opacity = 0;
 
-        var tweens = new List<Motion.Tween>
-        {
-            new(Shell, "Opacity", 0, 1, 180, Motion.Curve.Linear),
-            new(MiniBar, "Opacity", 0, 1, 160, Motion.Curve.Linear, 60),
-            new(MiniBarShadow, "Opacity", 0, 1, 160, Motion.Curve.Linear, 60),
-            new(ControlsOverlay, "Opacity", ControlsOverlay.Opacity, 0, 100, Motion.Curve.Linear),
-            new(TitleBackdrop, "Opacity", 1, 0, 160, Motion.Curve.Linear),
-        };
-        App.Event("motion.collapse", $"compact player; ms={ShrinkMs}");
-        MeasureOpenFrames(ShrinkMs, "shrink");
+        bool Stale() => shellMotion != _shellMotion || generation != _openGeneration || !_mini;
+        bool finished = false;
+        double drift = PictureDrift;
+        // Less time when an expand was turned back before the picture had fully arrived
+        int outMs = (int)Math.Max(60, PictureOutMs * pictureFrom);
+        App.Event("motion.collapse", $"drift={drift:0}; ms={outMs}; from={pictureFrom:0.00}");
+        MeasureOpenFrames(outMs, "collapse");
         try
         {
-            var fades = Motion.Run(null, tweens.ToArray());
-            // The still is taken late in the motion, so it matches what is on screen when it is shown
-            await Task.Delay(ShrinkMs / 2);
-            var capture = CaptureStillAsync(320, 200);
-            await Task.WhenAll(fades, Task.Delay(ShrinkMs / 2 + 20));
-            var still = await capture;
-            if (shellMotion != _shellMotion || !_mini) return;
-            if (still != null) await ShowStillAsync(still);
-            if (shellMotion != _shellMotion || !_mini) return;
+            var capture = MotionStillImage.Source != null
+                ? Task.FromResult(MotionStillImage.Source)
+                : CaptureStillAsync(640, 1500);
+            await RunShellMotion(null,
+                new Motion.Tween(VideoHost, "Opacity", pictureFrom, 0, outMs, Motion.Curve.Linear),
+                new Motion.Tween(hostMove, "Y", pictureY, drift, outMs, Motion.Curve.CubicOut),
+                new Motion.Tween(TitleBackdrop, "Opacity", backdropFrom, 0, outMs, Motion.Curve.Linear),
+                new Motion.Tween(ControlsOverlay, "Opacity", controlsFrom, 0, Math.Min(outMs, 100), Motion.Curve.Linear));
+            if (Stale()) return;
+            await Task.WhenAny(capture, Task.Delay(80));
+            if (Stale()) return;
+            // The end of the fade has to reach the screen before the size changes, not share its frame
+            await TwoFramesAsync();
+            if (Stale()) return;
 
-            // The real size changes now, under the still, looking exactly the same as the scaled one
+            // Nothing of the video can be seen now, so this is the moment to change its size
             _holdVideo = false;
+            _tileHidden = true;
+            hostMove.Y = 0;
+            CoverWithStill(capture);
             PlaceVideo(true);
             EndCollapseControls();
-            MiniExpandButton.Opacity = 0;
-            _ = Motion.Run(null, new Motion.Tween(MiniExpandButton, "Opacity", 0, 1, 120, Motion.Curve.Linear));
-            ReleaseStillAfterRedraw();
+            MiniExpandButton.Opacity = 1;
+            Root.UpdateLayout();
+            await TwoFramesAsync();
+            if (Stale()) return;
+
+            _tileHidden = false;
+            MiniBar.IsHitTestVisible = VideoHost.IsHitTestVisible = true;
+            await RunShellMotion(null, BarTweens(0, 1, BarSink, 0, BarInMs));
+            if (Stale()) return;
+            finished = true;
+            // Paused, also get the sharp still now, so opening the player again has it ready
+            if (_mp?.IsPlaying == true) ReleaseStillAfterRedraw();
+            else HoldPausedPicture(coverNow: false);
             LoadRecent();
         }
         finally
         {
-            MiniBar.IsHitTestVisible = VideoHost.IsHitTestVisible = true;
+            // Another clip can take over the bar without starting a motion of its own: never leave it half shown
+            if (shellMotion == _shellMotion)
+            {
+                if (!finished && _mini)
+                {
+                    CancelShellMotion();
+                    _holdVideo = false;
+                    PlaceVideo(true);
+                    EndCollapseControls();
+                }
+                MiniBar.IsHitTestVisible = VideoHost.IsHitTestVisible = true;
+            }
         }
     }
+
+    /// <summary>The bottom bar, its shadow and its thumbnail always move and fade together, as one object.</summary>
+    private Motion.Tween[] BarTweens(double fromOpacity, double toOpacity, double fromY, double toY, int ms) =>
+        new FrameworkElement[] { MiniBar, MiniBarShadow, VideoHost }.SelectMany(element => new[]
+        {
+            new Motion.Tween(element, "Opacity", fromOpacity, toOpacity, ms, Motion.Curve.Linear),
+            new Motion.Tween(element.RenderTransform, "Y", fromY, toY, ms, Motion.Curve.CubicOut),
+        }).ToArray();
 
     /// <summary>The play bar has faded out: take it away and leave it as it was for the next opening.</summary>
     private void EndCollapseControls()
@@ -145,8 +269,8 @@ public sealed partial class MainWindow
     /// <summary>A clip is closing for good: nothing half way through a motion may stay behind.</summary>
     private void ResetVideoMotion()
     {
+        CancelShellMotion();
         _holdVideo = false;
-        ++_stillToken;
         ReleaseStill();
         EndCollapseControls();
         TitleBackdrop.Opacity = 0;
@@ -157,57 +281,95 @@ public sealed partial class MainWindow
     /// <summary>The up arrow, a click on the small video, or opening a video from a page: the full player.</summary>
     private void ExpandToPlayer(bool animate)
     {
-        if (_path == null) return;
+        if (_path == null || _closingMini) return;
         CancelExpandWait();
-        // Out of the bottom bar with a picture on screen: take a still of it first
-        if (animate && Animate && _mini && !_holdVideo && CanHoldStill())
+        // Out of the bottom bar: the bar leaves first, then the picture arrives at its full size
+        if (animate && Animate && _mini && !_holdVideo && !_opening && _openFrom == null)
         {
             _ = ExpandFromBarAsync();
             return;
         }
+        // (turned back before it was resized, the picture is still right as it is)
+        bool resizedPaused = _mini && !_holdVideo && !_opening && _mp?.IsPlaying != true;
         ExpandNow(animate);
+        if (resizedPaused) HoldPausedPicture(coverNow: true);
     }
 
     private async Task ExpandFromBarAsync()
     {
-        if (_preparingExpand) return;
-        _preparingExpand = true;
-        int motion = _shellMotion, generation = _openGeneration;
+        int generation = _openGeneration;
+        if (_preparingExpand == generation) return;
+        _preparingExpand = generation;
+        double barOpacity = ShellValue(MiniBar, "Opacity"), barY = ShellValue(MiniBar.RenderTransform, "Y");
+        int motion = ++_shellMotion;
         bool Stale() => motion != _shellMotion || generation != _openGeneration || !_mini || _path == null || _closing;
+        CancelShellMotion();
+        MiniBar.IsHitTestVisible = VideoHost.IsHitTestVisible = false;
+        bool expanded = false;
         try
         {
-            var still = await CaptureStillAsync(640, 150);
+            var capture = MotionStillImage.Source != null
+                ? Task.FromResult(MotionStillImage.Source)
+                : CaptureStillAsync(_mp?.IsPlaying == true ? 640u : Math.Min(1280u, FullStillWidth()), 1500);
+            await RunShellMotion(null, BarTweens(barOpacity, 0, barY, BarSink, (int)Math.Max(40, BarOutMs * barOpacity)));
             if (Stale()) return;
-            if (still != null) await ShowStillAsync(still);
+            _tileHidden = true;
+            // A paused clip will not redraw at its new size, so it needs its still ready before it is shown
+            if (_mp?.IsPlaying != true) await Task.WhenAny(capture, Task.Delay(120));
             if (Stale()) return;
-            ExpandNow(animate: true);
-            ReleaseStillAfterRedraw();
+            bool playing = _mp?.IsPlaying == true;
+            if (playing) ReleaseStill();
+            else CoverWithStill(capture);
+            expanded = true;
+            // Playing, the live picture is used: no soft, frozen frame, only a moment for it to draw at the new size
+            ExpandNow(animate: true, pictureDelayMs: playing && !_isAudio ? RedrawMs : 0);
+            if (playing) GuardEarlyPause(capture);
+            else HoldPausedPicture(coverNow: false, settleMs: PictureInMs + 60);
         }
         catch (Exception ex)
         {
             App.Log("expand from the bar", ex);
-            ReleaseStill();
-            if (!Stale()) ExpandNow(animate: true);
+            if (!expanded && !Stale()) { ReleaseStill(); ExpandNow(animate: true); }
         }
-        finally { _preparingExpand = false; }
+        finally
+        {
+            if (_preparingExpand == generation) _preparingExpand = -1;
+            // Another clip took over the bar while it was leaving: put it back
+            if (!expanded && motion == _shellMotion && _mini)
+            {
+                CancelShellMotion();
+                MiniBar.IsHitTestVisible = VideoHost.IsHitTestVisible = true;
+            }
+        }
     }
 
-    private void ExpandNow(bool animate)
+    private void ExpandNow(bool animate, int pictureDelayMs = 0)
     {
         bool fromShell = Shell.Visibility == Visibility.Visible;
         // Background work for the clip waits until this motion is over (MainWindow.Opening.cs)
+        _openMotionDone?.TrySetResult();
         var motionDone = _openMotionDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        // Opened from a card on a page, the video grows out of that card's picture (OpenFrom, MainWindow.Pages.cs);
-        // from the bottom card it grows out of its spot in the card
+        // Opened from a card on a page, the video grows out of that card's picture (OpenFrom, MainWindow.Pages.cs)
         Rect? cardVideo = animate ? _openFrom : null;
-        // A page card's thumbnail fills its box (cropped); the bottom card shows the whole picture inside its box
+        // A page card's thumbnail fills its box (cropped)
         bool cardCover = cardVideo != null;
         _openFrom = null;
         bool fromBar = _mini && animate && Animate && MiniBar.Visibility == Visibility.Visible;
-        if (cardVideo == null && fromBar) cardVideo = MiniBoxRect();
-        if (_mini) App.Event("player.expand", "From the bottom player");
+        // From the bottom player the full-size picture rises into place as it fades in: collapse in reverse
+        bool rise = fromBar && cardVideo == null;
+        // Turned back while the picture was still leaving: it carries on from where it is
+        bool turnedBack = rise && _holdVideo;
+        var hostMove = (TranslateTransform)VideoHost.RenderTransform;
+        double pictureFrom = turnedBack ? ShellValue(VideoHost, "Opacity") : 0;
+        double pictureY = turnedBack ? ShellValue(hostMove, "Y") : PictureDrift;
+        double controlsFrom = turnedBack ? ShellValue(ControlsOverlay, "Opacity") : 0;
+        double backdropFrom = turnedBack ? ShellValue(TitleBackdrop, "Opacity") : 0;
+        double barFrom = ShellValue(MiniBar, "Opacity");
+        if (_mini) App.Event("player.expand", $"From the bottom player; turnedBack={turnedBack}; from={pictureFrom:0.00}");
+        CancelShellMotion();
         _mini = false;
         _holdVideo = false;
+        VideoHost.IsHitTestVisible = true;
         bool moving = fromShell && animate && Animate;
         // The bar stays to fade out; without motion it goes at once
         if (!moving || !fromBar) MiniBar.Visibility = Visibility.Collapsed;
@@ -228,34 +390,47 @@ public sealed partial class MainWindow
             motionDone.TrySetResult();
             return;
         }
-        MeasureOpenFrames(GrowMs, cardVideo != null ? (cardCover ? "card" : "bottom") : "zoom");
+        MeasureOpenFrames(rise ? PictureInMs + pictureDelayMs : GrowMs, cardVideo != null ? "card" : rise ? "expand" : "zoom");
         Shell.IsHitTestVisible = false;
         // The video travels above the page and the bar, and the play bar fades in above the video
         Canvas.SetZIndex(VideoHost, 2);
         Canvas.SetZIndex(ControlsOverlay, 3);
         ControlsOverlay.OpacityTransition = null;
-        RiseControlsIn();
-        var tweens = new List<Motion.Tween>
+        var tweens = new List<Motion.Tween>();
+        if (rise)
         {
-            new(Shell, "Opacity", 1, 0, 160, Motion.Curve.Linear),
-            new(ControlsOverlay, "Opacity", 0, 1, 180, Motion.Curve.Linear, 60),
-            new(PlayerTitleButtons, "Opacity", 0, 1, 180, Motion.Curve.Linear, 60),
-            new(TitleBackdrop, "Opacity", 0, 1, 160, Motion.Curve.Linear),
-            new(TitleScrim, "Opacity", 0, 1, 160, Motion.Curve.Linear),
-        };
+            // The page stays whole behind the picture and is covered by it, so the window never dips to dark
+            int inMs = (int)Math.Max(80, PictureInMs * (1 - pictureFrom));
+            tweens.Add(new(VideoHost, "Opacity", pictureFrom, 1, inMs, Motion.Curve.Linear, pictureDelayMs));
+            tweens.Add(new(hostMove, "Y", pictureY, 0, inMs, Motion.Curve.CubicOut, pictureDelayMs));
+            tweens.Add(new(TitleBackdrop, "Opacity", backdropFrom, 1, inMs, Motion.Curve.Linear, pictureDelayMs));
+            tweens.Add(new(TitleScrim, "Opacity", 0, 1, inMs, Motion.Curve.Linear, pictureDelayMs));
+            tweens.Add(new(ControlsOverlay, "Opacity", controlsFrom, 1, inMs, Motion.Curve.Linear, pictureDelayMs));
+            tweens.Add(new(PlayerTitleButtons, "Opacity", 0, 1, inMs, Motion.Curve.Linear, pictureDelayMs));
+        }
+        else
+        {
+            RiseControlsIn();
+            tweens.Add(new(Shell, "Opacity", 1, 0, 160, Motion.Curve.Linear));
+            tweens.Add(new(ControlsOverlay, "Opacity", 0, 1, 180, Motion.Curve.Linear, 60));
+            tweens.Add(new(PlayerTitleButtons, "Opacity", 0, 1, 180, Motion.Curve.Linear, 60));
+            tweens.Add(new(TitleBackdrop, "Opacity", 0, 1, 160, Motion.Curve.Linear));
+            tweens.Add(new(TitleScrim, "Opacity", 0, 1, 160, Motion.Curve.Linear));
+        }
         if (fromBar)
         {
-            tweens.Add(new(MiniBar, "Opacity", 1, 0, 120, Motion.Curve.Linear));
-            tweens.Add(new(MiniBarShadow, "Opacity", 1, 0, 120, Motion.Curve.Linear));
+            tweens.Add(new(MiniBar, "Opacity", barFrom, 0, 120, Motion.Curve.Linear));
+            tweens.Add(new(MiniBarShadow, "Opacity", barFrom, 0, 120, Motion.Curve.Linear));
         }
         // Growing out of the card it is already showing; with no card it zooms up gently from the middle as it fades in
-        if (cardVideo != null) GrowVideoFrom(cardVideo.Value, cardCover);
+        if (rise) { }
+        else if (cardVideo != null) GrowVideoFrom(cardVideo.Value, cardCover);
         else
         {
             tweens.Add(new(VideoHost, "Opacity", 0, 1, 160, Motion.Curve.Linear));
             ZoomVideoIn();
         }
-        _ = Motion.Run(() =>
+        _ = RunShellMotion(() =>
         {
             motionDone.TrySetResult();
             if (motion != _shellMotion) return;
@@ -290,6 +465,97 @@ public sealed partial class MainWindow
         _mp != null && _path != null && !_isAudio && !_opening && !_ended &&
         Poster.Visibility != Visibility.Visible && PictureCover.Visibility != Visibility.Visible;
 
+    /// <summary>Two drawn frames: long enough for a new still and a new layout to reach the screen.</summary>
+    private static async Task TwoFramesAsync()
+    {
+        var drawn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int frames = 0;
+        void Tick(object sender, object e) { if (++frames >= 2) drawn.TrySetResult(); }
+        CompositionTarget.Rendering += Tick;
+        try { await Task.WhenAny(drawn.Task, Task.Delay(100)); }
+        finally { CompositionTarget.Rendering -= Tick; }
+    }
+
+    /// <summary>Screen pixels across the full player, but never more than the video has.</summary>
+    private uint FullStillWidth()
+    {
+        double width = Math.Clamp(Root.ActualWidth * (Root.XamlRoot?.RasterizationScale ?? 1), 640, 3840);
+        uint videoWidth = 0, videoHeight = 0;
+        _mp?.Size(0, ref videoWidth, ref videoHeight);
+        return videoWidth > 0 ? Math.Min((uint)width, videoWidth) : (uint)width;
+    }
+
+    /// <summary>Puts the still over the video at once. One that is late fills in when it arrives; until then the
+    /// video's own black shows, never the picture stretched into the wrong size.</summary>
+    private async void CoverWithStill(Task<ImageSource> capture)
+    {
+        if (!CanHoldStill() || (capture.IsCompleted && capture.Result == null)) return;
+        int token = ++_stillToken;
+        MotionStill.Visibility = Visibility.Visible;
+        if (capture.IsCompleted) { MotionStillImage.Source = capture.Result; return; }
+        var late = await capture;
+        if (token != _stillToken || MotionStillImage.Source != null) return;
+        if (late != null) MotionStillImage.Source = late;
+        else ReleaseStill();
+    }
+
+    /// <summary>
+    /// A paused clip changed size and will not redraw by itself. The still that covers it was made for the small
+    /// box, so take one that is sharp at this size and swap it in. <paramref name="coverNow"/>: hide the video from
+    /// this moment instead of when the still arrives.
+    /// </summary>
+    private async void HoldPausedPicture(bool coverNow, int settleMs = 0)
+    {
+        if (!CanHoldStill()) return;
+        int generation = _openGeneration;
+        bool covered = MotionStill.Visibility == Visibility.Visible;
+        if (!covered && coverNow)
+        {
+            ++_stillToken;
+            MotionStill.Visibility = Visibility.Visible;
+            covered = true;
+        }
+        if (covered) ReleaseStillAfterRedraw();
+        int token = _stillToken;
+        if (settleMs > 0) await Task.Delay(settleMs);
+        uint width = FullStillWidth();
+        if (covered && MotionStillImage.Source is BitmapSource shown && shown.PixelWidth >= width) return;
+        var sharp = await CaptureStillAsync(width, 3000);
+        if (_closing || generation != _openGeneration || token != _stillToken || _path == null) return;
+        if (sharp == null)
+        {
+            if (covered && MotionStillImage.Source == null) ReleaseStill();
+            return;
+        }
+        if (covered) { MotionStillImage.Source = sharp; return; }
+        if (_mp?.IsPlaying != false) return;
+        ++_stillToken;
+        MotionStillImage.Source = sharp;
+        MotionStill.Visibility = Visibility.Visible;
+        ReleaseStillAfterRedraw();
+    }
+
+    /// <summary>
+    /// The live picture is used while a playing clip expands. If it is paused before that motion is over, the
+    /// player may never have drawn at the new size, so a still takes over: the spare one straight away if the
+    /// pause came before a redraw was likely, then a sharp one of the frame it stopped on.
+    /// </summary>
+    private async void GuardEarlyPause(Task<ImageSource> spare)
+    {
+        long began = System.Diagnostics.Stopwatch.GetTimestamp();
+        int motion = _shellMotion, generation = _openGeneration;
+        while (System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds < RedrawMs + PictureInMs + 200)
+        {
+            await Task.Delay(15);
+            if (_closing || _mini || _path == null || motion != _shellMotion || generation != _openGeneration || _scrubActive) return;
+            if (_mp?.IsPlaying != false) continue;
+            if (Ms(began, _pauseStamp) < RedrawMs + 60 && spare.IsCompleted && spare.Result != null) CoverWithStill(spare);
+            App.Event("motion.paused_early", $"afterMs={Ms(began, _pauseStamp):0}; covered={MotionStill.Visibility}");
+            HoldPausedPicture(coverNow: false, settleMs: 150);
+            return;
+        }
+    }
+
     /// <summary>The frame on screen now, or null if the player cannot give one in time.</summary>
     private async Task<ImageSource> CaptureStillAsync(uint width, int timeoutMs)
     {
@@ -298,22 +564,11 @@ public sealed partial class MainWindow
         uint videoWidth = 0, videoHeight = 0;
         player.Size(0, ref videoWidth, ref videoHeight);
         bool hd = videoHeight > 576;
+        if (videoWidth > 0) width = Math.Min(width, videoWidth);
         string file = Path.Combine(App.DataDir, $"still-{Environment.ProcessId}-{++_stillFile}.png");
         try
         {
-            var shot = Task.Run(() =>
-            {
-                try { return player.TakeSnapshot(0, file, width, 0) && File.Exists(file); }
-                catch (Exception ex) { App.Log("still", ex); return false; }
-            });
-            if (await Task.WhenAny(shot, Task.Delay(timeoutMs)) != shot)
-            {
-                // Too slow: go on without it, and still delete the file when it arrives
-                _ = shot.ContinueWith(_ => DeleteStill(file), TaskScheduler.Default);
-                App.Event("motion.still_timeout", $"ms={timeoutMs}");
-                return null;
-            }
-            if (!await shot) return null;
+            if (!await GrabFrameAsync(player, file, width, timeoutMs)) return null;
             var bytes = await File.ReadAllBytesAsync(file);
             DeleteStill(file);
             using var stream = new InMemoryRandomAccessStream();
@@ -323,7 +578,7 @@ public sealed partial class MainWindow
             var data = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, new BitmapTransform(),
                 ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
             var pixels = data.DetachPixelData();
-            if (hd) MatchHdColors(pixels);
+            if (hd) await Task.Run(() => MatchHdColors(pixels));
             // Filled in place, so it is ready to draw at once
             var image = new WriteableBitmap((int)decoder.PixelWidth, (int)decoder.PixelHeight);
             pixels.CopyTo(image.PixelBuffer);
@@ -335,6 +590,74 @@ public sealed partial class MainWindow
             App.Log("still", ex);
             DeleteStill(file);
             return null;
+        }
+    }
+
+    /// <summary>One screenshot at a time: LibVLC makes a second request wait for the first anyway, and a request that
+    /// is still queued would miss the picture shown for it.</summary>
+    private readonly SemaphoreSlim _snapshotGate = new(1, 1);
+
+    /// <summary>
+    /// Writes the player's picture to a file, playing or paused. LibVLC answers a request with the next picture it
+    /// displays and gives up after 500 ms. A paused player displays nothing by itself, so once the request is waiting
+    /// it is asked to show its picture again (MainWindow.Seek.cs).
+    /// </summary>
+    private async Task<bool> GrabFrameAsync(LibVLCSharp.Shared.MediaPlayer player, string file, uint width, int timeoutMs)
+    {
+        long began = System.Diagnostics.Stopwatch.GetTimestamp();
+        int generation = _openGeneration, attempts = 0, shows = 0;
+        int Left() => Math.Max(0, timeoutMs - (int)System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds);
+        bool Gone() => _closing || generation != _openGeneration || _path == null;
+        if (!await _snapshotGate.WaitAsync(timeoutMs)) { App.Event("motion.still_timeout", $"ms={timeoutMs}; queued=True"); return false; }
+        Task<bool> shot = null;
+        try
+        {
+            long shownStamp = 0;
+            bool waitedForShown = false;
+            while (!Gone() && Left() > 0)
+            {
+                attempts++;
+                shot = Task.Run(() =>
+                {
+                    try { return player.TakeSnapshot(0, file, width, 0) && File.Exists(file); }
+                    catch (Exception ex) { App.Log("still", ex); return false; }
+                });
+                // Long enough for the request to be waiting; a playing video has usually answered it by then
+                await Task.WhenAny(shot, Task.Delay(25));
+                if (!shot.IsCompleted && !Gone())
+                {
+                    // A frame far from its keyframe can take longer to decode than one request lasts. Asking again would
+                    // start that over, so the next request first waits for the picture that is already on its way.
+                    bool onItsWay = shownStamp != 0 && !waitedForShown && Volatile.Read(ref _anyPictureStamp) < shownStamp;
+                    if (onItsWay) waitedForShown = true;
+                    else
+                    {
+                        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                        if (ShowPausedPictureAgain()) { shownStamp = now; waitedForShown = false; shows++; }
+                    }
+                }
+                if (await Task.WhenAny(shot, Task.Delay(Left())) != shot)
+                {
+                    App.Event("motion.still_timeout", $"ms={timeoutMs}; attempts={attempts}; shows={shows}");
+                    return false;
+                }
+                if (await shot)
+                {
+                    App.Event("motion.still", $"width={width}; tookMs={timeoutMs - Left()}; attempts={attempts}; shows={shows}; paused={shows > 0}");
+                    return true;
+                }
+            }
+            if (!Gone()) App.Event("motion.still_failed", $"width={width}; attempts={attempts}; shows={shows}");
+            return false;
+        }
+        finally
+        {
+            if (shot == null || shot.IsCompleted) _snapshotGate.Release();
+            else
+            {
+                // Too slow: go on without it. Its file is deleted when it arrives, and the next request waits until then.
+                _ = shot.ContinueWith(_ => { DeleteStill(file); _snapshotGate.Release(); }, TaskScheduler.Default);
+            }
         }
     }
 
@@ -361,35 +684,40 @@ public sealed partial class MainWindow
         try { File.Delete(file); } catch { }
     }
 
-    /// <summary>Puts the still over the video and waits until it has been drawn.</summary>
-    private Task ShowStillAsync(ImageSource still)
-    {
-        ++_stillToken;
-        MotionStillImage.Source = still;
-        MotionStill.Visibility = Visibility.Visible;
-        var drawn = new TaskCompletionSource();
-        int frames = 0;
-        EventHandler<object> tick = null;
-        tick = (_, _) =>
-        {
-            if (++frames < 2) return;
-            CompositionTarget.Rendering -= tick;
-            drawn.TrySetResult();
-        };
-        CompositionTarget.Rendering += tick;
-        return drawn.Task;
-    }
-
-    /// <summary>Takes the still away once the player has drawn at the new size (a paused one takes longer).</summary>
+    /// <summary>Uncovers the new size after playback or an explicit seek produces a fresh picture.</summary>
     private async void ReleaseStillAfterRedraw()
     {
-        int token = _stillToken;
-        await Task.Delay(_mp?.IsPlaying == true ? 110 : 180);
-        if (token == _stillToken) ReleaseStill();
+        int token = _stillToken, generation = _openGeneration;
+        if (MotionStill.Visibility != Visibility.Visible) return;
+        // A paused VLC swap chain may retain its old, small picture indefinitely. Keep the
+        // correctly fitted still until actual playback advances or a new seek has drawn.
+        // In particular, pausing halfway through the animation must not expose that old buffer.
+        long began = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (!_closing && generation == _openGeneration && token == _stillToken && _path != null)
+        {
+            await Task.Delay(100);
+            if (_closing || generation != _openGeneration || token != _stillToken || _path == null) return;
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            long playbackStamp;
+            lock (_reportLock) playbackStamp = _eventStamp;
+            long seekStamp = Volatile.Read(ref _seekSentStamp);
+            bool progressing = _mp?.IsPlaying == true && Ms(_pauseStamp, now) > 150 &&
+                playbackStamp > began && Ms(began, now) >= GrowMs + 60;
+            // PauseHere sends a corrective seek itself; that is not proof the resized swap chain is ready.
+            bool newSeek = _shellStop == null && seekStamp > began && Ms(_pauseStamp, seekStamp) > 150 && Ms(seekStamp, now) >= 100 &&
+                (Volatile.Read(ref _anyPictureStamp) > seekStamp || Ms(seekStamp, now) >= ExactWaitMs);
+            if (progressing || newSeek)
+            {
+                App.Event("motion.still_redrawn", $"playing={progressing}; sought={newSeek}");
+                ReleaseStill();
+                return;
+            }
+        }
     }
 
     private void ReleaseStill()
     {
+        ++_stillToken;
         MotionStill.Visibility = Visibility.Collapsed;
         MotionStillImage.Source = null;
     }

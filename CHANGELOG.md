@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.2-beta1 (2026-12-27)
+
+- Switching between the full player and the bottom player is calmer. The picture drifts and fades, then the bar arrives, instead of visibly shrinking.
+- A paused video stays sharp and the right size through that switch.
+- Closing from the bottom player is quicker, with a short fade.
+- Fixed the title reading "Trimbox Beta" instead of the video's name after reopening it from the bottom player.
+- The Beta tag is centered beside the Trimbox name.
+- The taskbar icon is a little larger.
+
 ## 0.5.1-beta1 (2026-12-24)
 
 - Opening and closing a video is smoother. The picture grows out of the bottom player or a card and shrinks back into it while the page fades, without the black flashes and jumps.

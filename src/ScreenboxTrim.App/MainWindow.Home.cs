@@ -83,19 +83,17 @@ public sealed partial class MainWindow
         _ => "",
     };
 
-    /// <summary>The title bar's app name, with the release stage after it in small, faded text (a video's name never gets it).</summary>
+    /// <summary>The title bar's app name, with the release stage beside it in small, faded text (a video's name never gets it).</summary>
     private void ShowAppTitle()
     {
-        TitleText.Inlines.Clear();
-        TitleText.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "Trimbox" });
-        if (StageLabel.Length == 0) return;
-        TitleText.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
-        {
-            Text = "  " + StageLabel,
-            FontSize = 12,
-            FontWeight = Microsoft.UI.Text.FontWeights.Normal,
-            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
-        });
+        // Forget the video name shown last, so the same clip reopened replaces this text again (SwapText skips repeats)
+        if (_textSwaps.TryGetValue(TitleText, out var swap)) _textSwaps[TitleText] = (swap.Token + 1, null);
+        TitleText.Opacity = 1;
+        TitleText.Text = "Trimbox";
+        TitleColumn.Width = GridLength.Auto;
+        StageText.Text = StageLabel;
+        StageText.Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"];
+        StageText.Visibility = StageLabel.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// <summary>
@@ -362,6 +360,8 @@ public sealed partial class MainWindow
         if (!video) { TitleOverlay.Opacity = 1; TitleOverlay.Visibility = Visibility.Visible; }
         if (video)
         {
+            StageText.Visibility = Visibility.Collapsed;
+            TitleColumn.Width = new GridLength(1, GridUnitType.Star);
             SwapText(TitleText, Path.GetFileName(_path));
             SubtitleText.Visibility = Visibility.Collapsed;
         }

@@ -155,6 +155,21 @@ public sealed partial class MainWindow
         _playingNow = false; _pauseStamp = Stopwatch.GetTimestamp();
     }
 
+    /// <summary>
+    /// Makes a paused player show the picture it is already on once more. LibVLC only fills a screenshot request when
+    /// it next displays a picture, and paused it displays none: every request then ran into LibVLC's own 500 ms limit
+    /// ("Failed to grab a snapshot"). The request must already be waiting when this is called.
+    /// This is not a jump of the user's, so none of the jump bookkeeping changes: ReleaseStillAfterRedraw must not
+    /// take it for one. False when there is nothing to do, or a jump on its way will show a picture anyway.
+    /// </summary>
+    private bool ShowPausedPictureAgain()
+    {
+        if (_mp == null || _path == null || _isAudio || _opening || _ended || _scrubActive || _seekWanted >= 0 || _mp.IsPlaying) return false;
+        if (Volatile.Read(ref _seekState) != 0 && _seekSentAnnounced && Ms(_seekSentStamp, Stopwatch.GetTimestamp()) < ExactWaitMs) return false;
+        _mp.Time = _seekSentMs >= 0 ? _seekSentMs : (long)(_currentSec * 1000);
+        return true;
+    }
+
     // ---------- a drag ----------
 
     /// <summary>A drag began on one of the bars: hold the video still until it ends.</summary>

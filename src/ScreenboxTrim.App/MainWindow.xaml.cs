@@ -478,6 +478,16 @@ public sealed partial class MainWindow : Window
         App.Event("open.request", path);
         var openCts = _openCts = new CancellationTokenSource();
         int generation = ++_openGeneration;
+        if (_holdVideo)
+        {
+            ++_shellMotion;
+            CancelShellMotion();
+            _holdVideo = false;
+            PlaceVideo(_mini);
+            EndCollapseControls();
+            MiniBar.IsHitTestVisible = VideoHost.IsHitTestVisible = true;
+        }
+        ReleaseStill();
         var clipReady = _clipReady = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         _probeTask = null;
         _path = path;
@@ -1039,7 +1049,7 @@ public sealed partial class MainWindow : Window
     private DispatcherQueueTimer _badgeTimer;
     private int _osdMotion, _badgeMotion, _toastMotion;
 
-    private bool Animate => _uiSettings.AnimationsEnabled;
+    private bool Animate => _uiSettings.AnimationsEnabled && !TestReducedMotion;
 
     private void ShowOsd(string text)
     {
