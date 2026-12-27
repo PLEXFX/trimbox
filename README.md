@@ -1,52 +1,122 @@
-# Trimbox
+<div align="center">
 
-**Play, trim, and compress video on Windows 11.** Start with a clip, cut out what you don’t want, and save a copy without switching apps. Free and open source. No account needed.
+<img src="docs/media/trimbox-icon.png" alt="Trimbox icon" width="112" height="112">
 
-[**Download Trimbox 0.5.1 Beta 1 for Windows (x64)**](https://github.com/PLEXFX/trimbox/releases/download/v0.5.1-beta1/Trimbox-Setup.exe) · [Release notes and downloads](https://github.com/PLEXFX/trimbox/releases/tag/v0.5.1-beta1)
+<h1>Trimbox</h1>
 
-## Open a clip
+<h3>Play a video, cut out what you don't want, save a copy.<br>All in one window.</h3>
 
-Open a video with Trimbox from File Explorer and it goes straight to the player. Open Trimbox on its own to browse from Home. Pressing E right after a video opens gets you into Trim sooner.
+[![Newest release](https://img.shields.io/github/v/release/PLEXFX/trimbox?include_prereleases&label=release&color=ff9d42)](https://github.com/PLEXFX/trimbox/releases) [![Windows 11 x64](https://img.shields.io/badge/Windows-11%20x64-59636e)](#download) [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-59636e)](LICENSE)
 
-![Animated illustration: a double-click in File Explorer opens Coastal road.mp4 straight into the Trimbox player, and playback begins.](docs/media/trimbox-playback.gif)
+[Download](#download) · [What it does](#what-it-does) · [Shortcuts](#shortcuts) · [Privacy](#privacy) · [Help](#help)
 
-## Cut out the middle
+</div>
 
-Press **E** to enter Trim. Move to the start and end of the section you want out and click **Cut here** at each point. Select that section, click **Remove**, then click **Save cut**.
+![Illustrated demo: two cut points bracket the middle of a video. Trimbox marks it Removed and saves the kept parts as a copy.](docs/media/trimbox-trim.gif)
 
-![Animated illustration: two cut points bracket the middle section. Trimbox marks it Removed and saves the kept sections as a copy.](docs/media/trimbox-trim.gif)
+**Trimbox is a free video player for Windows with trimming and compression built in.** There's no account, and your videos stay on your PC.
 
-**Save cut** keeps the original by default and joins the kept sections without re-encoding. Cuts snap to keyframes. To compress just the kept footage, choose **Save cut and compress** from the menu next to **Save cut**.
+## Download
 
-## Make a smaller copy for sharing
+<!-- release:start -->
 
-In **Compress**, choose **Quality** to adjust the HEVC output and see an estimate. For sharing, choose **Social**, then **Save copy**. Social targets a file under **20 MB at 30 FPS** when the clip can fit. It leaves the original alone.
+| System | Version | File | Size |
+| --- | --- | --- | --- |
+| Windows 11, 64-bit | 0.5.2 beta 1 | [Trimbox-Setup.exe](https://github.com/PLEXFX/trimbox/releases/download/v0.5.2-beta1/Trimbox-Setup.exe) | 250 MB |
 
-![Animated illustration: the Compress video panel switches from Quality to Social, shows its 20 MB target, and confirms a saved copy.](docs/media/trimbox-social.gif)
+Released December 27, 2026. [See what's new in Trimbox 0.5.2 beta 1](https://github.com/PLEXFX/trimbox/releases/tag/v0.5.2-beta1) or browse [all releases](https://github.com/PLEXFX/trimbox/releases).
 
-*The three demos are animated illustrations of Trimbox made with synthetic footage. The file sizes are examples.*
+<!-- release:end -->
 
-## More in Trimbox
+Run the installer, then open **Trimbox** from Start.
 
-- Play video and music with subtitles, audio tracks, chapters, speed controls, and a mini player.
-- Browse folders and search your library with **Ctrl+F**.
-- Save video or audio from a URL with **Open > From a link**.
+> [!NOTE]
+> This is a beta and the installer isn't signed yet, so Windows may warn about an unknown publisher. Only download it from this repository.
 
-## Install and update
+## What it does
 
-Run **Trimbox-Setup.exe**, then open Trimbox from Start. The beta installer is unsigned. Download it from the GitHub release above and check the SHA-256 if Windows warns you.
+| Feature | What you get |
+| --- | --- |
+| **Play** | Video and music with subtitles, audio tracks, chapters, speed control and a mini player |
+| **Trim** | Remove the start, the end or any part in the middle, without re-encoding |
+| **Compress** | Make a smaller copy, or choose **Social** to aim for under 20 MB |
+| **Browse** | Look through folders and search your library |
+| **Save from a link** | Download video or audio with **Open > From a link** |
 
-Already installed? Open **Settings > Updates > Check for updates**. When an update is ready, choose **Restart to update**. Trimbox won’t restart over an unfinished edit or an active save.
+### Cut a video
 
-## Privacy and support
+1. Press <kbd>E</kbd> to open Trim.
+2. Move to each end of the part you don't want and press <kbd>C</kbd> to cut.
+3. Select that part, choose **Remove**, then **Save cut**.
 
-Local playback and editing work offline. Crash reporting is off unless you turn it on. See [Privacy](PRIVACY.md), [Security](SECURITY.md), or [report a problem](https://github.com/PLEXFX/trimbox/issues/new).
+You get a new copy by default, and the original is left alone. Cuts snap to the video's keyframes, which is what lets Trimbox save without losing quality.
 
-## Build from source
+## Shortcuts
+
+| Key | What it does |
+| --- | --- |
+| <kbd>Space</kbd> | Play or pause |
+| <kbd>J</kbd> / <kbd>L</kbd> | Back or forward 10 seconds |
+| <kbd>E</kbd> | Open or close Trim |
+| <kbd>C</kbd> | Cut at the playhead |
+| <kbd>Ctrl</kbd> + <kbd>Z</kbd> | Undo an edit |
+| <kbd>Ctrl</kbd> + <kbd>S</kbd> | Save the cut |
+| <kbd>F</kbd> | Full screen |
+| <kbd>M</kbd> | Mute |
+| <kbd>Ctrl</kbd> + <kbd>F</kbd> | Search your library |
+
+## Privacy
+
+| Stays on your PC | Uses the internet |
+| --- | --- |
+| Your videos and music | Checking GitHub for updates |
+| Your edits and saved copies | Saving a video from a link |
+| Your settings | Crash reports, only if you turn them on |
+
+[Read the full privacy statement](PRIVACY.md).
+
+## Help
+
+<details>
+<summary>Will trimming change my original video?</summary>
+
+Not by default. Trimbox saves a new copy with the parts you kept.
+
+</details>
+
+<details>
+<summary>Why did my cut move a little?</summary>
+
+Cuts snap to the nearest keyframe so the video can be saved without re-encoding.
+
+</details>
+
+<details>
+<summary>How do updates work?</summary>
+
+Open **Settings > Updates** to check, or to choose Automatic, Download only, Manual or Off. Automatic updates install when you quit.
+
+</details>
+
+<details>
+<summary>Something isn't working</summary>
+
+[Report a problem](https://github.com/PLEXFX/trimbox/issues/new/choose) with your Trimbox and Windows versions.
+
+</details>
+
+## For developers
+
+<details>
+<summary>Build from source</summary>
 
 1. Install the [.NET 10 SDK](https://dotnet.microsoft.com/download).
-2. Put matching `ffmpeg.exe` and `ffprobe.exe` files in the `tools` folder. See [Gyan’s Windows builds](https://www.gyan.dev/ffmpeg/builds/). For link downloads, add `yt-dlp.exe` from [yt-dlp releases](https://github.com/yt-dlp/yt-dlp/releases). The binaries aren’t checked into this repository.
+2. Put matching `ffmpeg.exe` and `ffprobe.exe` files in the `tools` folder. See [Gyan's Windows builds](https://www.gyan.dev/ffmpeg/builds/). For link downloads, add `yt-dlp.exe` from [yt-dlp releases](https://github.com/yt-dlp/yt-dlp/releases). The binaries aren't checked into this repository.
 3. Run `Build.bat` for a Windows x64 build or `BuildInstaller.ps1` to package it with [Velopack](https://velopack.io).
 4. Run `dotnet run --project tests/EngineCheck -c Release -- logic` for trim-model checks.
 
-Trimbox is [GPL-3.0](LICENSE) and is based on [Screenbox](https://github.com/huynhsontung/Screenbox) by huynhsontung. See [third-party notices](THIRD-PARTY-NOTICES.md) for dependencies and licenses.
+</details>
+
+[Report a security issue](SECURITY.md) · [Changelog](CHANGELOG.md) · [Third-party notices](THIRD-PARTY-NOTICES.md)
+
+Trimbox is [GPL-3.0](LICENSE) and is based on [Screenbox](https://github.com/huynhsontung/Screenbox) by huynhsontung.
