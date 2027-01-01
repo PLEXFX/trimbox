@@ -22,9 +22,9 @@
 
 | System | Version | File | Size |
 | --- | --- | --- | --- |
-| Windows 11, 64-bit | 0.5.2 beta 1 | [Trimbox-Setup.exe](https://github.com/PLEXFX/trimbox/releases/download/v0.5.2-beta1/Trimbox-Setup.exe) | 250 MB |
+| Windows 11, 64-bit | 0.5.3 beta 1 | [Trimbox-Setup.exe](https://github.com/PLEXFX/trimbox/releases/download/v0.5.3-beta1/Trimbox-Setup.exe) | 250 MB |
 
-Released December 27, 2026. [See what's new in Trimbox 0.5.2 beta 1](https://github.com/PLEXFX/trimbox/releases/tag/v0.5.2-beta1) or browse [all releases](https://github.com/PLEXFX/trimbox/releases).
+Released January 1, 2027. [See what's new in Trimbox 0.5.3 beta 1](https://github.com/PLEXFX/trimbox/releases/tag/v0.5.3-beta1) or browse [all releases](https://github.com/PLEXFX/trimbox/releases).
 
 <!-- release:end -->
 
