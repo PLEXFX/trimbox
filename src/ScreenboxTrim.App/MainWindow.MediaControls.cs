@@ -96,7 +96,7 @@ public sealed partial class MainWindow
         EnsureMediaControls();
         if (_smtc == null) return;
         var updater = _smtc.DisplayUpdater;
-        bool audio = MediaFolder.IsAudio(path);
+        bool audio = MediaFolder.IsAudioContent(path);
         var type = audio ? MediaPlaybackType.Music : MediaPlaybackType.Video;
         string name = Path.GetFileNameWithoutExtension(path);
         try

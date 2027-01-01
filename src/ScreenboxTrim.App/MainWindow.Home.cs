@@ -222,7 +222,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Stops the video for good: the X on the bottom player, or deleting the open video.</summary>
-    private async Task CloseVideoAsync()
+    /// <param name="keepWindow">Another file follows at once (a delete), so the compact audio window stays as it is.</param>
+    private async Task CloseVideoAsync(bool keepWindow = false)
     {
         if (_path == null || _saving) return;
         if (_editing && _plan != null && !_plan.IsUnchanged)
@@ -257,6 +258,7 @@ public sealed partial class MainWindow
         Canvas.SetZIndex(Shell, 0);
         Shell.IsHitTestVisible = true;
         MiniBar.Visibility = Visibility.Collapsed;
+        if (!keepWindow) ShowNormalWindowForPages();
         PlaceVideo(false);
         UpdatePagePadding();
         ShowVideoUi(false);

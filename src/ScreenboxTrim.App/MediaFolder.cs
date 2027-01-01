@@ -18,6 +18,13 @@ public static class MediaFolder
     public static bool IsAudio(string path) =>
         AudioExtensions.Contains(Path.GetExtension(path).ToLowerInvariant());
 
+    /// <summary>
+    /// Sound only: a music extension, or a video container whose track list has sound and no picture (a voice recording
+    /// saved as .mp4 or .webm). Reads the file's headers for the second kind, so it can be slow on a network drive.
+    /// </summary>
+    public static bool IsAudioContent(string path) =>
+        IsAudio(path) || (IsVideo(path) && ScreenboxTrim.Engine.TrackSniffer.IsAudioOnly(path));
+
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
     private static extern int StrCmpLogicalW(string a, string b);
 

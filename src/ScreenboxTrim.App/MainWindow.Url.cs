@@ -75,6 +75,7 @@ public sealed partial class MainWindow
     private async Task PickUrlAsync(string link = null)
     {
         if (_linkBoxOpen || _saving) return;
+        _appSession = true;
         // A web address already on the clipboard is filled in, like pasting
         link ??= await ClipboardTextAsync();
         var box = new TextBox { PlaceholderText = "https://", MinWidth = 420, AcceptsReturn = false };

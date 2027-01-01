@@ -54,6 +54,8 @@ public sealed partial class MainWindow
             Motion.Set(t.Target, t.Property, t.From);
             sb.Children.Add(t.Curve switch
             {
+                // A plain BeginTime leaves the value free until the delay is over; this holds the start value from the first frame
+                Motion.Curve.Linear when t.DelayMs > 0 => Motion.LinearAfter(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
                 Motion.Curve.Linear => Motion.Linear(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
                 Motion.Curve.CubicOut => Motion.CubicOut(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
                 _ => Motion.Anim(t.Target, t.Property, t.From, t.To, t.Ms, t.DelayMs),
@@ -76,6 +78,10 @@ public sealed partial class MainWindow
         sb.Begin();
         return done.Task;
     }
+
+    /// <summary>A shell motion is animating this element's opacity right now.</summary>
+    private bool ShellOwns(UIElement target) =>
+        _shellStop != null && _shellTweens?.Any(t => t.Property == "Opacity" && Equals(t.Target, target)) == true;
 
     /// <summary>Where a value is right now, part way through a shell motion or at rest. Read it before cancelling.</summary>
     private double ShellValue(DependencyObject target, string property)
@@ -131,7 +137,9 @@ public sealed partial class MainWindow
         RememberCurrentPosition();
         CancelExpandWait();
         App.Event("player.mini", "keepPlaying=" + _settings.KeepPlayingInBar);
-        bool motion = animate && Animate;
+        // Leaving the compact audio window changes its size at once, so a drift across that would only stutter
+        bool motion = animate && Animate && !_audioWindow;
+        ShowNormalWindowForPages();
         _mini = true;
         int shellMotion = ++_shellMotion, generation = _openGeneration;
         // Part way through an expand, carry on from there

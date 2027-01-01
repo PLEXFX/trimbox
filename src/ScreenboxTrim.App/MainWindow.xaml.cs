@@ -82,6 +82,9 @@ public sealed partial class MainWindow : Window
         bar.ButtonBackgroundColor = Colors.Transparent;
         bar.ButtonInactiveBackgroundColor = Colors.Transparent;
         RestoreWindowPlace();
+        _appSession = !direct;
+        // A sound file from File Explorer: sized before the window is first shown, so it never appears large first
+        if (direct && File.Exists(startupFile) && MediaFolder.IsAudioContent(startupFile)) EnterAudioWindow();
 
         try { _tools = MediaTools.Locate(); } catch (Exception ex) { App.Log("ffmpeg", ex); }
 
@@ -156,6 +159,7 @@ public sealed partial class MainWindow : Window
                 // The file may have disappeared between the launch check and first layout.
                 if (!IsUrl(startupFile) && !File.Exists(startupFile))
                 {
+                    ShowNormalWindowForPages();
                     PrepareLibraryChrome();
                     PictureCover.Visibility = Visibility.Collapsed;
                     VideoHost.Opacity = 0;
@@ -259,7 +263,15 @@ public sealed partial class MainWindow : Window
         _sizeEstimator?.Cancel();
         try
         {
-            if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
+            // The compact audio size is never remembered: the next start gets the normal window
+            if (_audioWindow)
+            {
+                _settings.WindowWidth = _normalPlace.Width;
+                _settings.WindowHeight = _normalPlace.Height;
+                _settings.WindowX = _normalPlace.X;
+                _settings.WindowY = _normalPlace.Y;
+            }
+            else if (AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
             {
                 _settings.WindowWidth = AppWindow.Size.Width;
                 _settings.WindowHeight = AppWindow.Size.Height;
@@ -510,6 +522,8 @@ public sealed partial class MainWindow : Window
         CancelExpandWait();
         ShowRingSoon(hidden: stayMini);
         SetAudioMode(path, poster, generation);
+        // directLaunch is set only for a start with a file and for one handed over by another start
+        SizeWindowForOpen(external: directLaunch);
         ShowOpeningCover(poster, _isAudio, directLaunch);
         RefreshCaptionsButton();
         _siblings = new();
@@ -749,7 +763,9 @@ public sealed partial class MainWindow : Window
         picker.SuggestedStartLocation = PickerLocationId.VideosLibrary;
         foreach (var ext in MediaFolder.VideoExtensions.Concat(MediaFolder.AudioExtensions)) picker.FileTypeFilter.Add(ext);
         var file = await picker.PickSingleFileAsync();
-        if (file != null) OpenFile(file.Path);
+        if (file == null) return;
+        _appSession = true;
+        OpenFile(file.Path);
     }
 
     /// <summary>Open folder, like Screenbox: plays the folder's first video; Previous and Next walk through the rest.</summary>
@@ -765,7 +781,7 @@ public sealed partial class MainWindow : Window
             try { return Directory.EnumerateFiles(folder.Path).Where(MediaFolder.IsVideo).OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase).FirstOrDefault(); }
             catch { return null; }
         });
-        if (first != null) OpenFile(first);
+        if (first != null) { _appSession = true; OpenFile(first); }
         else ShowToast("There are no videos in that folder.");
     }
 
@@ -818,7 +834,7 @@ public sealed partial class MainWindow : Window
             if (_saving) return;
             var items = await e.DataView.GetStorageItemsAsync();
             var file = items.OfType<StorageFile>().FirstOrDefault();
-            if (file != null) OpenFile(file.Path);
+            if (file != null) { _appSession = true; OpenFile(file.Path); }
         };
     }
 
@@ -1006,13 +1022,17 @@ public sealed partial class MainWindow : Window
     // ---------- controls that fade when idle ----------
 
     private bool KeepControlsVisible =>
-        _path == null || _mini || _editing || _saving || _pointerOverControls || _menusOpen > 0 || _mp == null || !_mp.IsPlaying;
+        _path == null || _mini || _audioWindow || _editing || _saving || _pointerOverControls || _menusOpen > 0 || _mp == null || !_mp.IsPlaying;
 
     private void ShowControls()
     {
-        if (_path == null) return;
+        // The bottom player has no play bar. A collapse may still be fading this one out, and the mouse moving then
+        // brought it back at full strength over the bottom player for a frame
+        if (_path == null || _mini) return;
         SetControlsFade(167);
-        ControlsOverlay.Opacity = _saving ? 0.5 : 1;
+        // The same the other way: while an open motion is fading the bar in, its value belongs to the motion.
+        // Setting it here showed the whole bar at once, which the motion then took away again
+        if (!ShellOwns(ControlsOverlay)) ControlsOverlay.Opacity = _saving ? 0.5 : 1;
         ControlsOverlay.IsHitTestVisible = !_saving;
         TitleOverlay.Opacity = 1;
         RestartIdle();

@@ -388,6 +388,70 @@ foreach (bool start in new[] { true, false })
     Check("a permanent save cannot be undone", !new SwapResult("a", "b", 1, 1, SaveMode.ReplacePermanently).CanUndo);
 }
 
+// ---------------- Compact audio window: when and where (pure logic) ----------------
+{
+    WindowChange Open(bool external, bool audio, bool compact, bool appSession) => AudioWindowRules.OnOpen(external, audio, compact, appSession);
+    Check("a sound file from File Explorer opens compact", Open(true, true, false, false) == WindowChange.Compact);
+    Check("a sound file opened in the app keeps the window", Open(false, true, false, false) == WindowChange.Keep && Open(false, true, false, true) == WindowChange.Keep);
+    Check("File Explorer does not shrink a window used as the app", Open(true, true, false, true) == WindowChange.Keep);
+    Check("the next song stays compact", Open(true, true, true, false) == WindowChange.Keep && Open(false, true, true, false) == WindowChange.Keep);
+    Check("a video restores a compact window", Open(true, false, true, false) == WindowChange.Restore && Open(false, false, true, true) == WindowChange.Restore);
+    Check("a video in a normal window changes nothing", Open(true, false, false, false) == WindowChange.Keep);
+
+    var screen = new WindowArea(0, 0, 1920, 1040);
+    Check("the compact window is centred on the normal one", AudioWindowRules.Place(new WindowArea(100, 100, 1100, 700), 560, 400, screen) == new WindowArea(370, 250, 560, 400));
+    Check("the compact window stays on the screen", AudioWindowRules.Place(new WindowArea(1700, 900, 1100, 700), 560, 400, screen) == new WindowArea(1360, 640, 560, 400));
+    Check("a screen left of the main one keeps its own coordinates", AudioWindowRules.Place(new WindowArea(-1920, 0, 400, 300), 560, 400, new WindowArea(-1920, 0, 1920, 1040)) == new WindowArea(-1920, 0, 560, 400));
+}
+
+// ---------------- Sound-only files in video containers (hand-built headers) ----------------
+{
+    var folder = Path.Combine(Path.GetTempPath(), "trimbox-tracks-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(folder);
+    try
+    {
+        byte[] Join(params byte[][] parts) => parts.SelectMany(p => p).ToArray();
+        byte[] Text(string s) => System.Text.Encoding.ASCII.GetBytes(s);
+        byte[] Box(string type, params byte[][] content)
+        {
+            var body = Join(content);
+            var size = new byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(size, body.Length + 8);
+            return Join(size, Text(type), body);
+        }
+        byte[] Track(string kind) => Box("trak", Box("mdia", Box("hdlr", new byte[8], Text(kind), new byte[13])));
+        byte[] Mp4(params byte[][] tracks) => Join(Box("ftyp", Text("isom"), new byte[4]), Box("mdat", new byte[100]), Box("moov", tracks));
+        // One-byte lengths are enough for these small elements
+        byte[] Element(byte[] id, params byte[][] content)
+        {
+            var body = Join(content);
+            return Join(id, new[] { (byte)(0x80 | body.Length) }, body);
+        }
+        byte[] Entry(byte kind) => Element(new byte[] { 0xAE }, Element(new byte[] { 0x83 }, new[] { kind }));
+        byte[] Mkv(params byte[][] entries) => Join(
+            Element(new byte[] { 0x1A, 0x45, 0xDF, 0xA3 }),
+            new byte[] { 0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, // length not written
+            Element(new byte[] { 0x16, 0x54, 0xAE, 0x6B }, entries),
+            new byte[] { 0x1F, 0x43, 0xB6, 0x75, 0x80 });
+        bool Sound(string name, byte[] bytes)
+        {
+            var file = Path.Combine(folder, name);
+            File.WriteAllBytes(file, bytes);
+            return TrackSniffer.IsAudioOnly(file);
+        }
+        Check("an mp4 with only sound is sound", Sound("voice.mp4", Mp4(Track("soun"))));
+        Check("an mp4 with a picture is a video", !Sound("clip.mp4", Mp4(Track("soun"), Track("vide"))));
+        Check("an mp4 with only a picture is a video", !Sound("silent.mp4", Mp4(Track("vide"))));
+        var cut = Mp4(Track("soun"), Track("vide"));
+        Check("a cut-off mp4 is not taken for sound", !Sound("cut.mp4", cut[..^20]));
+        Check("a webm with only sound is sound", Sound("voice.webm", Mkv(Entry(2))));
+        Check("a webm with a picture is a video", !Sound("clip.webm", Mkv(Entry(1), Entry(2))));
+        Check("another kind of file is not sound", !Sound("other.mp4", new byte[64]) && !Sound("empty.mp4", Array.Empty<byte>()));
+        Check("a missing file is not sound", !TrackSniffer.IsAudioOnly(Path.Combine(folder, "missing.mp4")));
+    }
+    finally { Directory.Delete(folder, true); }
+}
+
 if (logicOnly) return failures;
 
 // ---------------- probe and keyframes ----------------

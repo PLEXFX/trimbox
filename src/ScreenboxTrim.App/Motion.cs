@@ -37,6 +37,19 @@ public static class Motion
         return a;
     }
 
+    /// <summary>Constant speed after a delay, holding <paramref name="from"/> during it. <see cref="Linear"/>'s delay leaves
+    /// the plain value showing, so anything that writes it in the meantime appears on screen.</summary>
+    public static DoubleAnimationUsingKeyFrames LinearAfter(DependencyObject target, string property, double from, double to, int ms, int delayMs)
+    {
+        var a = new DoubleAnimationUsingKeyFrames();
+        a.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = from });
+        a.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(delayMs), Value = from });
+        a.KeyFrames.Add(new LinearDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(delayMs + ms), Value = to });
+        Storyboard.SetTarget(a, target);
+        Storyboard.SetTargetProperty(a, property);
+        return a;
+    }
+
     /// <summary>Cubic ease-in (0.32, 0, 0.67, 0), only for something leaving the window, as Screenbox's page does when the player opens.</summary>
     public static DoubleAnimationUsingKeyFrames EaseIn(DependencyObject target, string property, double from, double to, int ms, int delayMs = 0)
     {

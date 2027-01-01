@@ -26,7 +26,10 @@ public sealed partial class MainWindow
         try
         {
             // Reach halved (Thomas, 2026-11-27, Spec v10): 70 px on the bottom card, menus and notices, 60 on Settings cards, 50 on video cards and page buttons
-            AddEdge(new RevealEdge(MiniBar, 8f, 70f, 0xA8, () => _mini));
+            var barEdge = new RevealEdge(MiniBar, 8f, 70f, 0xA8, () => _mini);
+            AddEdge(barEdge);
+            // A hidden card keeps no light: it came back lit where the mouse last was, until the mouse moved
+            MiniBar.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => { if (MiniBar.Visibility == Visibility.Collapsed) barEdge.Light(false, false); });
             // Screenbox's card shadow: ThemeShadow lifted 32 px (PlayerPage.xaml MiniPlayer state). It sits on
             // MiniBarShadow, a click-through layer behind the card: lifting MiniBar itself broke every click on it.
             MiniBarShadow.Shadow = new ThemeShadow();

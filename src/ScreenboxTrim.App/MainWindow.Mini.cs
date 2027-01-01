@@ -136,7 +136,7 @@ public sealed partial class MainWindow
             VideoHost.Margin = new Thickness(0);
             VideoHost.CornerRadius = new CornerRadius(0);
             Canvas.SetZIndex(VideoHost, 0);
-            AudioArtBox.Margin = new Thickness(24);
+            AudioArtBox.Margin = _audioWindow ? AudioWindowArtMargin : new Thickness(24);
             MiniExpandButton.Visibility = Visibility.Collapsed;
         }
     }

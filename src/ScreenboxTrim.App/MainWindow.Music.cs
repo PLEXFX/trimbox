@@ -252,7 +252,7 @@ public sealed partial class MainWindow
     /// <summary>A song shows its cover art where the picture would be; editing and compressing are for videos only.</summary>
     private void SetAudioMode(string path, ImageSource cover, int generation)
     {
-        _isAudio = MediaFolder.IsAudio(path);
+        _isAudio = MediaFolder.IsAudioContent(path);
         AudioArt.Visibility = _isAudio ? Visibility.Visible : Visibility.Collapsed;
         AudioArtImage.Source = _isAudio ? cover : null;
         // Trim and Compress work on files on this PC: not for songs, and not for a web address

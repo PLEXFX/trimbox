@@ -114,9 +114,7 @@ public sealed partial class MainWindow
         if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter)
         {
             double scale = Root.XamlRoot?.RasterizationScale ?? 1;
-            int minWidth = (int)Math.Ceiling(640 * scale), minHeight = (int)Math.Ceiling(400 * scale);
-            if (presenter.PreferredMinimumWidth != minWidth) presenter.PreferredMinimumWidth = minWidth;
-            if (presenter.PreferredMinimumHeight != minHeight) presenter.PreferredMinimumHeight = minHeight;
+            SetMinimumSize(presenter, scale);
         }
         // Only the window width changes these. Opening or closing Trim never adds or removes anything on the
         // bottom row, so its buttons and time stay exactly where they are (previous and next are only disabled).
@@ -140,6 +138,8 @@ public sealed partial class MainWindow
 
     private async Task<bool> RequestEditAsync(bool animate = false)
     {
+        // Trimming is using the app: a sound file opened afterwards keeps this window's size
+        _appSession = true;
         int generation = _openGeneration;
         if (_info == null && _tools != null)
         {

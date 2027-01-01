@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.3-beta1 (2027-01-01)
+
+- Opening a sound file from File Explorer now opens a small window. Playing a video or going Home brings back your usual window size.
+- Sound-only MP4, MOV, MKV and WebM files now show the audio view, without Trim or Compress.
+- Sound files in Recent show a music note instead of a video preview.
+- Fixed the play bar flickering when a video opens and when you go back to the bottom player.
+
 ## 0.5.2-beta1 (2026-12-27)
 
 - Switching between the full player and the bottom player is calmer. The picture drifts and fades, then the bar arrives, instead of visibly shrinking.

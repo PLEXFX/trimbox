@@ -26,6 +26,9 @@ public sealed class RecentVideo : INotifyPropertyChanged
     public ImageSource Thumbnail { get => _thumbnail; set { _thumbnail = value; Changed(nameof(Thumbnail)); } }
     /// <summary>Set once the thumbnail has been asked for, so a card scrolled into view twice loads it once.</summary>
     public bool ThumbnailRequested { get; set; }
+    private bool _isAudio;
+    /// <summary>Sound only: its card shows a music mark. Known from the extension at once; a sound-only video file a moment later.</summary>
+    public bool IsAudio { get => _isAudio; set { if (_isAudio == value) return; _isAudio = value; Changed(nameof(IsAudio)); } }
     public double DurationSeconds { get => _duration; set { _duration = value; Changed(nameof(DurationSeconds)); } }
     /// <summary>The saved position changed (Settings.Positions), so its card redraws its progress line.</summary>
     public void PositionChanged() => Changed("Position");
@@ -72,7 +75,7 @@ public sealed partial class MainWindow
         {
             if (videos.TryGetValue(f.FullName, out var v)) return v;
             if (!_videoCache.TryGetValue(f.FullName, out v) || v.Size != f.Length || v.Modified != f.LastWriteTime)
-                _videoCache[f.FullName] = v = new RecentVideo { Path = f.FullName, Modified = f.LastWriteTime, Size = f.Length };
+                _videoCache[f.FullName] = v = new RecentVideo { Path = f.FullName, Modified = f.LastWriteTime, Size = f.Length, IsAudio = MediaFolder.IsAudio(f.FullName) };
             return videos[f.FullName] = v;
         }
 
@@ -238,10 +241,12 @@ public sealed partial class MainWindow
         await ThumbnailGate.WaitAsync();
         try
         {
+            if (!item.IsAudio) item.IsAudio = await Task.Run(() => MediaFolder.IsAudioContent(item.Path));
             var file = await StorageFile.GetFileFromPathAsync(item.Path);
             // SingleItem keeps the video's own shape (VideosView crops it to about 1.46:1). The same picture covers the player
             // while a clip opens, so a cropped one made the picture jump wider when the video started (2026-12-09).
-            using (var thumb = await file.GetThumbnailAsync(ThumbnailMode.SingleItem, 320, ThumbnailOptions.ResizeThumbnail))
+            // A song's picture is its cover art, if it has one
+            using (var thumb = await file.GetThumbnailAsync(item.IsAudio ? ThumbnailMode.MusicView : ThumbnailMode.SingleItem, 320, ThumbnailOptions.ResizeThumbnail))
             {
                 if (thumb != null && thumb.Type == ThumbnailType.Image && item.Thumbnail == null)
                 {
@@ -250,8 +255,10 @@ public sealed partial class MainWindow
                     item.Thumbnail ??= bmp;
                 }
             }
-            var props = await file.Properties.GetVideoPropertiesAsync();
-            if (props.Duration > TimeSpan.Zero) item.DurationSeconds = props.Duration.TotalSeconds;
+            var length = item.IsAudio
+                ? (await file.Properties.GetMusicPropertiesAsync()).Duration
+                : (await file.Properties.GetVideoPropertiesAsync()).Duration;
+            if (length > TimeSpan.Zero) item.DurationSeconds = length.TotalSeconds;
         }
         catch (Exception ex) { App.Event("home.thumbnail_failed", ex.GetType().Name + ": " + ex.Message); }
         finally { ThumbnailGate.Release(); }
@@ -465,8 +472,28 @@ public sealed partial class MainWindow
     {
         var thumbHost = new Grid { Width = CardThumbWidth, Height = CardThumbHeight, CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x23, 0x23, 0x23)) };
         thumbHost.Children.Add(new FontIcon { Glyph = "", FontSize = 24, Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"] });
+        var placeholder = (FontIcon)thumbHost.Children[0];
         var image = new Image { Stretch = Stretch.UniformToFill, Source = item.Thumbnail };
         thumbHost.Children.Add(image);
+        // A sound file: a music note where a video has its camera. Cover art fills the picture, so then the note
+        // sits in a small tag in the top left corner instead.
+        var soundTag = new Border
+        {
+            Child = new FontIcon { Glyph = "\uE8D6", FontSize = 12, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xF2, 0xF2, 0xF2)) },
+            Padding = new Thickness(6, 4, 6, 4), CornerRadius = new CornerRadius(4),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xB8, 0, 0, 0)),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(6, 6, 0, 0), IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+        };
+        void ShowKind()
+        {
+            if (item.IsAudio)
+            {
+                placeholder.Glyph = "\uE8D6";
+                placeholder.FontSize = 36;
+            }
+            soundTag.Visibility = item.IsAudio && image.Source != null ? Visibility.Visible : Visibility.Collapsed;
+        }
         // Hover preview: frames from across the video over the thumbnail, picked by where the mouse is, with a thin
         // line along the bottom showing that spot. Fades in and out over 120 ms.
         var preview = new Image { Stretch = Stretch.UniformToFill, Opacity = 0, IsHitTestVisible = false };
@@ -483,6 +510,8 @@ public sealed partial class MainWindow
         }
         thumbHost.Children.Add(preview);
         thumbHost.Children.Add(spot);
+        thumbHost.Children.Add(soundTag);
+        ShowKind();
         var track = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Height = 4, Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x80, 0, 0, 0)), Visibility = Visibility.Collapsed };
         var progress = new Rectangle { HorizontalAlignment = HorizontalAlignment.Left, Fill = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"] };
         track.Children.Add(progress);
@@ -530,6 +559,8 @@ public sealed partial class MainWindow
         };
         Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(detail, Microsoft.UI.Xaml.FontNumeralAlignment.Tabular);
 
+        Button cardButton = null;
+        string CardName() => item.IsAudio ? item.Title + ", audio" : item.Title;
         void ShowDuration()
         {
             // Size and date under the title, so you can tell what is worth compressing or deleting; the length is on the picture
@@ -554,6 +585,12 @@ public sealed partial class MainWindow
                 bool arriving = image.Source == null && item.Thumbnail != null;
                 image.Source = item.Thumbnail;
                 if (arriving && _uiSettings.AnimationsEnabled) _ = Motion.Run(null, new Motion.Tween(image, "Opacity", 0, 1, 150, Motion.Curve.Linear));
+                ShowKind();
+            }
+            else if (e.PropertyName == nameof(RecentVideo.IsAudio))
+            {
+                ShowKind();
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cardButton, CardName());
             }
             else if (e.PropertyName == nameof(RecentVideo.DurationSeconds) || e.PropertyName == "Position") ShowDuration();
         };
@@ -605,7 +642,8 @@ public sealed partial class MainWindow
         }
         async void LoadFrames(int id)
         {
-            if (_tools == null || item.DurationSeconds <= 0) return;
+            // A song has no frames to flip through
+            if (_tools == null || item.IsAudio || item.DurationSeconds <= 0) return;
             var files = await CardPreview.GetAsync(_tools.Ffmpeg, item.Path, item.DurationSeconds);
             if (files == null || id != hoverId || !over) return;
             frames = files.Select(f => new BitmapImage { DecodePixelWidth = CardPreview.FrameWidth, UriSource = new Uri(f) }).ToArray();
@@ -672,17 +710,20 @@ public sealed partial class MainWindow
         card.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => Press(true)), true);
         card.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => Press(false)), true);
         card.PointerCaptureLost += (_, _) => card.Scale = System.Numerics.Vector3.One;
+        cardButton = card;
         card.Loaded += (_, _) =>
         {
             item.PropertyChanged -= changed;
             item.PropertyChanged += changed;
             image.Source = item.Thumbnail;
+            ShowKind();
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, CardName());
             ShowDuration();
             if (!item.ThumbnailRequested) { item.ThumbnailRequested = true; _ = LoadThumbnailAsync(item); }
         };
         card.Unloaded += (_, _) => item.PropertyChanged -= changed;
         // No hover text on cards (Thomas, 2026-11-18): the name is already on the card
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, item.Title);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, CardName());
         WireContentHover(card);
         NoHoverFill(card);
         // The picture and text rise together with the edge light on them (the card itself stays put under the mouse)
@@ -740,10 +781,11 @@ public sealed partial class MainWindow
             // The next video in the folder, to keep watching after the delete, in the same view
             string next = NeighbourPath(1) ?? NeighbourPath(-1);
             bool wasFull = !_mini;
-            await CloseVideoAsync();
+            await CloseVideoAsync(keepWindow: next != null);
             if (_path != null) return;
-            if (!await RecycleAsync(path, permanent)) return;
+            if (!await RecycleAsync(path, permanent)) { ShowNormalWindowForPages(); return; }
             if (next != null && File.Exists(next)) OpenFile(next, showPlayer: wasFull);
+            else ShowNormalWindowForPages();
         }
         else if (!await RecycleAsync(path, permanent)) return;
         if (_path == null) LoadRecent();
